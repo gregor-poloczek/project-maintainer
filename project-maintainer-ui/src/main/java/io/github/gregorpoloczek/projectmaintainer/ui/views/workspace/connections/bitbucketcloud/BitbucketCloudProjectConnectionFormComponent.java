@@ -42,7 +42,7 @@ public class BitbucketCloudProjectConnectionFormComponent extends AbstractGeneri
                         .type(FieldDefinition.Type.SECRET_STRING)
                         .id(PASSWORD)
                         .defaultValue("")
-                        .label("Password").build());
+                        .label("API Token").build());
     }
 
 
