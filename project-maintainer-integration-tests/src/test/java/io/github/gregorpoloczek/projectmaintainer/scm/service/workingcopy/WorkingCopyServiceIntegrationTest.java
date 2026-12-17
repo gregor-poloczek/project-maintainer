@@ -1,13 +1,23 @@
 package io.github.gregorpoloczek.projectmaintainer.scm.service.workingcopy;
 
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.InterruptableProjectOperationProgressListener;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationFailedException;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationInterruptedException;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRepository;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.exceptions.ProjectNotFoundException;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.Workspace;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.WorkspaceService;
 import io.github.gregorpoloczek.projectmaintainer.integrationtests.TestApplication;
 import io.github.gregorpoloczek.projectmaintainer.integrationtests.support.IntegrationTestFileSystemProjectConnection;
 import io.github.gregorpoloczek.projectmaintainer.integrationtests.support.IntegrationTestCleanupExtension;
+import io.github.gregorpoloczek.projectmaintainer.scm.service.git.CloneResult;
+import io.github.gregorpoloczek.projectmaintainer.scm.service.git.GitService;
+import io.github.gregorpoloczek.projectmaintainer.scm.service.git.PullResult;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.workingcopy.exceptions.WorkingCopyNotFoundException;
 import lombok.SneakyThrows;
 import org.apache.commons.io.FileUtils;
@@ -34,7 +44,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.github.gregorpoloczek.projectmaintainer.integrationtests.support.OperationProgressAssertions.requireDone;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -60,6 +72,9 @@ class WorkingCopyServiceIntegrationTest {
 
     @Autowired
     WorkingCopyRepository workingCopyRepository;
+
+    @Autowired
+    GitService gitService;
 
     @Autowired
     WorkspaceService workspaceService;
@@ -96,7 +111,9 @@ class WorkingCopyServiceIntegrationTest {
                 List.of(IntegrationTestFileSystemProjectConnection.builder()
                         .remoteRepository(remoteRepository)
                         .build()));
-        requireDone(workspaceService.discoverProjects(workspace));
+        // fails with an exception if the discovery fails
+        workspaceService.discoverProjects(workspace, _ -> {
+        });
         this.project = projectService.findAllByWorkspaceId(workspace.getId()).getFirst();
     }
 
@@ -109,7 +126,7 @@ class WorkingCopyServiceIntegrationTest {
     void attachProject_clonesRemoteRepository() {
         assertThat(workingCopyService.isAttached(project)).isFalse();
 
-        requireDone(workingCopyService.attachProject(project));
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
 
         WorkingCopy workingCopy = workingCopyService.require(project);
         assertThat(workingCopyService.isAttached(project)).isTrue();
@@ -133,18 +150,156 @@ class WorkingCopyServiceIntegrationTest {
                         e -> assertThat(e.getFQPN()).isEqualTo(project.getFQPN()));
 
         // operations requiring a working copy fail the same way
-        assertThatThrownBy(() -> workingCopyService.pullProject(project))
-                .isInstanceOf(WorkingCopyNotFoundException.class);
+        assertThatThrownBy(() -> workingCopyService.pullProject(project, progress -> { }))
+                .isInstanceOf(ProjectOperationFailedException.class)
+                .hasCauseInstanceOf(WorkingCopyNotFoundException.class);
+    }
+
+    @Test
+    void attachProjectBlocking_clonesRemoteRepositoryAndReportsProgress() {
+        List<ProjectOperationProgress<Void>> progress = new ArrayList<>();
+
+        WorkingCopy workingCopy = workingCopyService.attachProject(project, progress::add);
+
+        assertThat(workingCopyService.isAttached(project)).isTrue();
+        assertThat(workingCopy.getDirectory().toPath().resolve(README_MD)).hasContent("# Some Project");
+        // the progress starts with SCHEDULED and ends with DONE, reported once for attaching as a whole
+        assertThat(progress).extracting(ProjectOperationProgress::getState)
+                .startsWith(OperationProgress.State.SCHEDULED)
+                .endsWith(OperationProgress.State.DONE)
+                .containsOnlyOnce(OperationProgress.State.DONE)
+                .doesNotContain(OperationProgress.State.FAILED);
+        assertThat(progress).extracting(ProjectOperationProgress::getFQPN).containsOnly(project.getFQPN());
+    }
+
+    @Test
+    void attachProjectBlocking_reportsFailureExactlyOnce() {
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
+        List<ProjectOperationProgress<Void>> progress = new ArrayList<>();
+
+        // attaching an already attached project fails, as its working copy directory already exists
+        assertThatThrownBy(() -> workingCopyService.attachProject(project, progress::add))
+                .isInstanceOf(ProjectOperationFailedException.class)
+                .hasRootCauseInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage("Project already cloned");
+
+        // the failure is reported exactly once (and not again for cloning), carrying its cause
+        assertThat(progress).extracting(ProjectOperationProgress::getState)
+                .endsWith(OperationProgress.State.FAILED)
+                .containsOnlyOnce(OperationProgress.State.FAILED)
+                .doesNotContain(OperationProgress.State.DONE);
+        assertThat(progress.getLast().getThrowable()).get()
+                .satisfies(t -> assertThat(t).hasRootCauseInstanceOf(IllegalStateException.class));
+    }
+
+    @Test
+    void pullBlocking_fetchesNewCommitsAndReportsProgress() {
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
+        WorkingCopy workingCopy = workingCopyService.require(project);
+        // the remote repository receives a new commit after the project has been attached
+        String newCommitHash = commitInRemoteRepository("new.txt", "# New");
+        List<ProjectOperationProgress<PullResult>> progress = new ArrayList<>();
+
+        PullResult result = gitService.pull(workingCopy, progress::add);
+
+        assertThat(workingCopy.getDirectory().toPath().resolve("new.txt")).hasContent("# New");
+        // commits are identified by their abbreviated hash
+        assertThat(newCommitHash).startsWith(result.getLatestCommit().orElseThrow().getHash());
+        assertThat(progress).extracting(ProjectOperationProgress::getState)
+                .startsWith(OperationProgress.State.SCHEDULED)
+                .endsWith(OperationProgress.State.DONE)
+                .containsOnlyOnce(OperationProgress.State.DONE)
+                .doesNotContain(OperationProgress.State.FAILED);
+        assertThat(progress.getLast().getResult()).contains(result);
+    }
+
+    @Test
+    void pullBlocking_reportsFailureExactlyOnce() throws IOException {
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
+        WorkingCopy workingCopy = workingCopyService.require(project);
+        // the remote repository is gone, hence pulling fails
+        FileUtils.deleteDirectory(remoteRepository.toFile());
+        List<ProjectOperationProgress<PullResult>> progress = new ArrayList<>();
+
+        assertThatThrownBy(() -> gitService.pull(workingCopy, progress::add))
+                .isInstanceOfSatisfying(ProjectOperationFailedException.class,
+                        e -> assertThat(e.getProgress()).isSameAs(progress.getLast()));
+
+        // the failure is reported exactly once, carrying its cause
+        assertThat(progress).extracting(ProjectOperationProgress::getState)
+                .endsWith(OperationProgress.State.FAILED)
+                .containsOnlyOnce(OperationProgress.State.FAILED)
+                .doesNotContain(OperationProgress.State.DONE);
+        assertThat(progress.getLast().getThrowable()).isPresent();
+    }
+
+    @Test
+    void pullProjectBlocking_updatesWorkingCopyAndReportsProgress() {
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
+        // the remote repository receives a new commit after the project has been attached
+        String newCommitHash = commitInRemoteRepository("new.txt", "# New");
+        List<ProjectOperationProgress<Void>> progress = new ArrayList<>();
+
+        WorkingCopy workingCopy = workingCopyService.pullProject(project, progress::add);
+
+        assertThat(workingCopy.getDirectory().toPath().resolve("new.txt")).hasContent("# New");
+        // the stored working copy knows about the new commit
+        assertThat(newCommitHash).startsWith(workingCopyService.require(project).getLatestCommit().orElseThrow().getHash());
+        // the progress starts with SCHEDULED and ends with DONE, reported once for the operation as a whole
+        assertThat(progress).extracting(ProjectOperationProgress::getState)
+                .startsWith(OperationProgress.State.SCHEDULED)
+                .endsWith(OperationProgress.State.DONE)
+                .containsOnlyOnce(OperationProgress.State.DONE)
+                .doesNotContain(OperationProgress.State.FAILED);
+    }
+
+    @Test
+    void pullProjectBlocking_reportsFailureExactlyOnce() {
+        // the project has not been attached, hence there is nothing to pull
+        List<ProjectOperationProgress<Void>> progress = new ArrayList<>();
+
+        assertThatThrownBy(() -> workingCopyService.pullProject(project, progress::add))
+                .isInstanceOf(ProjectOperationFailedException.class)
+                .hasCauseInstanceOf(WorkingCopyNotFoundException.class);
+
+        assertThat(progress).extracting(ProjectOperationProgress::getState)
+                .containsExactly(OperationProgress.State.FAILED);
+        assertThat(progress.getLast().getThrowable()).get().isInstanceOf(WorkingCopyNotFoundException.class);
+    }
+
+    @Test
+    void cloneInterrupted_removesPartialWorkingCopy() {
+        WorkingCopy workingCopy = workingCopyService.createNew(project, project.getURI());
+
+        // cloning is interrupted as soon as it reports progress of transferring data
+        AtomicReference<InterruptableProjectOperationProgressListener<CloneResult>> listenerReference =
+                new AtomicReference<>();
+        var interruptableListener = InterruptableProjectOperationProgressListener.<CloneResult>of(progress -> {
+            if (progress.getState() == OperationProgress.State.RUNNING) {
+                listenerReference.get().interrupt();
+            }
+        });
+        listenerReference.set(interruptableListener);
+
+        assertThatThrownBy(() -> gitService.clone(workingCopy, interruptableListener))
+                .isInstanceOf(ProjectOperationFailedException.class)
+                .hasRootCauseInstanceOf(ProjectOperationInterruptedException.class);
+
+        // the partially cloned working copy has been removed ...
+        assertThat(workingCopy.getDirectory()).doesNotExist();
+        // ... hence the project can be attached afterwards
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
+        assertThat(workingCopyService.isAttached(project)).isTrue();
     }
 
     @Test
     void pullProject_fetchesNewCommits() {
-        requireDone(workingCopyService.attachProject(project));
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
 
         // the remote repository receives a new commit after the project has been attached
         String newCommitHash = commitInRemoteRepository("new.txt", "# New");
 
-        requireDone(workingCopyService.pullProject(project));
+        requireDone(listener -> workingCopyService.pullProject(project, listener), Void.class);
 
         WorkingCopy workingCopy = workingCopyService.require(project);
         assertThat(workingCopy.getDirectory().toPath().resolve("new.txt")).hasContent("# New");
@@ -152,11 +307,43 @@ class WorkingCopyServiceIntegrationTest {
     }
 
     @Test
+    void detachProjectBlocking_removesWorkingCopyAndReportsProgress() {
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
+        Path directory = workingCopyService.require(project).getDirectory().toPath();
+        List<ProjectOperationProgress<Void>> progress = new ArrayList<>();
+
+        workingCopyService.detachProject(project, progress::add);
+
+        assertThat(workingCopyService.isAttached(project)).isFalse();
+        assertThat(directory).doesNotExist();
+        assertThat(applicationEvents.stream(ProjectDetachedEvent.class))
+                .extracting(ProjectDetachedEvent::getFQPN)
+                .containsExactly(project.getFQPN());
+        assertThat(progress).extracting(ProjectOperationProgress::getState)
+                .containsExactly(OperationProgress.State.SCHEDULED, OperationProgress.State.DONE);
+    }
+
+    @Test
+    void detachProjectBlocking_reportsFailureExactlyOnce() {
+        // an unknown project cannot be detached
+        FQPN unknown = FQPN.of("unknown-workspace", "unknown-connection", "unknown-project");
+        List<ProjectOperationProgress<Void>> progress = new ArrayList<>();
+
+        assertThatThrownBy(() -> workingCopyService.detachProject(unknown, progress::add))
+                .isInstanceOf(ProjectOperationFailedException.class)
+                .hasCauseInstanceOf(ProjectNotFoundException.class);
+
+        assertThat(progress).extracting(ProjectOperationProgress::getState)
+                .containsExactly(OperationProgress.State.SCHEDULED, OperationProgress.State.FAILED);
+        assertThat(applicationEvents.stream(ProjectDetachedEvent.class)).isEmpty();
+    }
+
+    @Test
     void detachProject_removesWorkingCopy() {
-        requireDone(workingCopyService.attachProject(project));
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
         Path directory = workingCopyService.require(project).getDirectory().toPath();
 
-        requireDone(workingCopyService.detachProject(project));
+        requireDone(listener -> workingCopyService.detachProject(project, listener), Void.class);
 
         assertThat(workingCopyService.isAttached(project)).isFalse();
         assertThat(directory).doesNotExist();
@@ -169,7 +356,7 @@ class WorkingCopyServiceIntegrationTest {
 
     @Test
     void deletingProject_removesWorkingCopy() {
-        requireDone(workingCopyService.attachProject(project));
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
         Path directory = workingCopyService.require(project).getDirectory().toPath();
 
         // removing the connection removes its projects, and hence their working copies
@@ -182,7 +369,7 @@ class WorkingCopyServiceIntegrationTest {
 
     @Test
     void restart_restoresExistingWorkingCopy() {
-        requireDone(workingCopyService.attachProject(project));
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
         WorkingCopy attached = workingCopyService.require(project);
 
         // simulate a restart: projects and working copies are only kept in memory, the working copy directory remains
@@ -201,7 +388,7 @@ class WorkingCopyServiceIntegrationTest {
     @Test
     @SneakyThrows({IOException.class, GitAPIException.class})
     void resetAndCheckoutDefaultBranch_discardsChangesAndReturnsToDefaultBranch() {
-        requireDone(workingCopyService.attachProject(project));
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
         WorkingCopy workingCopy = workingCopyService.require(project);
         Path directory = workingCopy.getDirectory().toPath();
 

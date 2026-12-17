@@ -2,6 +2,7 @@ package io.github.gregorpoloczek.projectmaintainer.ui.views.patching;
 
 import static io.github.gregorpoloczek.projectmaintainer.ui.common.VaadinUtils.with;
 import static io.github.gregorpoloczek.projectmaintainer.ui.common.composable.ComposableHolder.toComposableHolder;
+import static io.github.gregorpoloczek.projectmaintainer.ui.common.progress.BlockingOperations.toFlux;
 
 import com.vaadin.flow.component.AttachEvent;
 import com.vaadin.flow.component.ClickEvent;
@@ -28,6 +29,7 @@ import com.vaadin.flow.router.BeforeEnterObserver;
 import com.vaadin.flow.router.Route;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress.State;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgressListener;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
@@ -304,30 +306,37 @@ public class PatchesView extends VerticalLayout implements BeforeEnterObserver {
     }
 
     private void onStopClick(ClickEvent<MenuItem> event) {
-        this.onOperationClick(PatchOperationType.STOP, item -> this.patchService.stopPatch(
-                        item,
-                        this.patchesSelection.getValue().getId(),
-                        this.patchParameterArgumentsComponent.getValues().values()),
+        this.onOperationClick(PatchOperationType.STOP, item -> toFlux(
+                        (ProjectOperationProgressListener<PatchStopResult> listener) -> this.patchService.stopPatch(
+                                item,
+                                this.patchesSelection.getValue().getId(),
+                                this.patchParameterArgumentsComponent.getValues().values(),
+                                listener)),
                 "Stopping patch process ...");
     }
 
     private void onPreviewClick(ClickEvent<MenuItem> event) {
-        this.onOperationClick(PatchOperationType.PREVIEW, item -> this.patchService.previewPatch(
-                        item,
-                        this.patchesSelection.getValue().getId(),
-                        this.patchParameterArgumentsComponent.getValues().values(),
-                        this.diffContextSize),
+        this.onOperationClick(PatchOperationType.PREVIEW, item -> toFlux(
+                        (ProjectOperationProgressListener<PatchExecutionResult> listener) -> this.patchService.previewPatch(
+                                item,
+                                this.patchesSelection.getValue().getId(),
+                                this.patchParameterArgumentsComponent.getValues().values(),
+                                this.diffContextSize,
+                                listener)),
                 "Previewing patch ...");
     }
 
     private void onApplyClick(ClickEvent<MenuItem> event) {
-        this.onOperationClick(PatchOperationType.APPLY, item -> this.patchService.applyPatch(
-                        item,
-                        this.patchesSelection.getValue().getId(),
-                        this.patchParameterArgumentsComponent.getValues().values(),
-                        this.diffContextSize),
+        this.onOperationClick(PatchOperationType.APPLY, item -> toFlux(
+                        (ProjectOperationProgressListener<PatchExecutionResult> listener) -> this.patchService.applyPatch(
+                                item,
+                                this.patchesSelection.getValue().getId(),
+                                this.patchParameterArgumentsComponent.getValues().values(),
+                                this.diffContextSize,
+                                listener)),
                 "Applying patch ...");
     }
+
 
     private void clearItem(ProjectPatchItem item) {
         item.clearResult();

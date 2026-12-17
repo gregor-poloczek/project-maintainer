@@ -1,6 +1,7 @@
 package io.github.gregorpoloczek.projectmaintainer.ui.views.analysis;
 
 import static io.github.gregorpoloczek.projectmaintainer.ui.common.composable.ComposableHolder.toComposableHolder;
+import static io.github.gregorpoloczek.projectmaintainer.ui.common.progress.BlockingOperations.toFlux;
 
 import com.vaadin.flow.component.AttachEvent;
 import com.vaadin.flow.component.DetachEvent;
@@ -16,6 +17,7 @@ import io.github.gregorpoloczek.projectmaintainer.analysis.service.label.Label;
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.label.LabelService;
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.ProjectAnalysisService;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgressListener;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
@@ -46,7 +48,6 @@ import lombok.experimental.UtilityClass;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
-import reactor.core.scheduler.Schedulers;
 
 @Route(value = "/workspace/:workspaceId/analysis", layout = MainLayout.class)
 public class AnalysisView extends VerticalLayout implements BeforeEnterObserver {
@@ -119,8 +120,8 @@ public class AnalysisView extends VerticalLayout implements BeforeEnterObserver 
         UI ui = UI.getCurrent();
         Disposable disposable = Flux.merge(items
                         .stream()
-                        .map(p -> projectAnalysisService.analyze(p)
-                                .subscribeOn(Schedulers.parallel()))
+                        .map(p -> toFlux((ProjectOperationProgressListener<Void> listener) ->
+                                projectAnalysisService.analyze(p, listener)))
                         .toList())
                 .doFinally(x -> VaadinUtils.access(this.projectProgressBar, ProjectProgressBar::stop))
                 .subscribe(progress -> this.onUpdateEvent(progress, ui));

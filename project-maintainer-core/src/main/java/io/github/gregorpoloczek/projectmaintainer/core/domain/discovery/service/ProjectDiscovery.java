@@ -12,7 +12,6 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import org.apache.commons.lang3.NotImplementedException;
-import reactor.core.publisher.Mono;
 
 public interface ProjectDiscovery<T extends ProjectConnection> {
 
@@ -20,7 +19,7 @@ public interface ProjectDiscovery<T extends ProjectConnection> {
 
     void discoverProjects(ProjectDiscoveryContext<T> context);
 
-    default Mono<Object> closePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+    default void closePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
         throw new NotImplementedException("Pull request closing not implemented");
     }
 
@@ -39,12 +38,12 @@ public interface ProjectDiscovery<T extends ProjectConnection> {
     }
 
 
-    default Mono<PullRequest> createPullRequest(ProjectRelatable projectRelatable,
-                                                PullRequestCreation pullRequestCreation) {
+    default PullRequest createPullRequest(ProjectRelatable projectRelatable,
+                                          PullRequestCreation pullRequestCreation) {
         throw new NotImplementedException("Pull request creation not implemented.");
     }
 
-    default Mono<List<PullRequest>> getOpenPullRequests(ProjectRelatable projectRelatable) {
+    default List<PullRequest> getOpenPullRequests(ProjectRelatable projectRelatable) {
         throw new NotImplementedException("Pull request loading not implemented.");
     }
 

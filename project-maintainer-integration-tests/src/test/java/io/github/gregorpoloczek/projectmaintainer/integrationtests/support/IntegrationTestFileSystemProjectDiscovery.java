@@ -12,7 +12,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import org.eclipse.jgit.api.Git;
 import org.springframework.stereotype.Component;
-import reactor.core.publisher.Mono;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -63,12 +62,12 @@ public class IntegrationTestFileSystemProjectDiscovery implements ProjectDiscove
     }
 
     @Override
-    public Mono<List<PullRequest>> getOpenPullRequests(ProjectRelatable projectRelatable) {
-        return Mono.just(new ArrayList<>(this.pullRequests.find(projectRelatable).orElse(List.of())));
+    public List<PullRequest> getOpenPullRequests(ProjectRelatable projectRelatable) {
+        return new ArrayList<>(this.pullRequests.find(projectRelatable).orElse(List.of()));
     }
 
     @Override
-    public Mono<PullRequest> createPullRequest(ProjectRelatable projectRelatable, PullRequestCreation pullRequestCreation) {
+    public PullRequest createPullRequest(ProjectRelatable projectRelatable, PullRequestCreation pullRequestCreation) {
         // TODO [Patching] prüfung, ob bereits ein entsprechender PR existiert?
         ArrayList<PullRequest> newValue =
                 new ArrayList<>(this.pullRequests.find(projectRelatable).orElse(new ArrayList<>()));
@@ -81,16 +80,14 @@ public class IntegrationTestFileSystemProjectDiscovery implements ProjectDiscove
         newValue.add(pullRequest);
         this.pullRequests.save(projectRelatable, newValue);
 
-
-        return Mono.just(pullRequest);
+        return pullRequest;
     }
 
     @Override
-    public Mono<Object> closePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+    public void closePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
         // closing removes the pull request from the open ones
         List<PullRequest> remaining = new ArrayList<>(this.pullRequests.find(projectRelatable).orElse(List.of()));
         remaining.removeIf(pR -> pR.getId().equals(pullRequest.getId()));
         this.pullRequests.save(projectRelatable, remaining);
-        return Mono.just(pullRequest);
     }
 }

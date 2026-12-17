@@ -4,6 +4,7 @@ import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Pr
 import io.github.gregorpoloczek.projectmaintainer.integrationtests.TestApplication;
 import io.github.gregorpoloczek.projectmaintainer.integrationtests.support.TestProjectConnection;
 import io.github.gregorpoloczek.projectmaintainer.core.common.events.DomainObjectEvent;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.GenericOperationProgress;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
@@ -40,11 +41,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static io.github.gregorpoloczek.projectmaintainer.integrationtests.support.OperationProgressAssertions.requireDone;
 
 @SpringBootTest(classes = TestApplication.class)
 @ActiveProfiles("test")
@@ -180,7 +181,8 @@ class WorkspaceServiceIntegrationTest {
         workspace = workspaceService.updateConnections(workspace, List.of(connection));
 
         // discover projects
-        List<OperationProgress<?>> progress = workspaceService.discoverProjects(workspace).collectList().block();
+        List<GenericOperationProgress<List<Project>>> progress = new ArrayList<>();
+        workspaceService.discoverProjects(workspace, progress::add);
         assertThat(progress).isNotEmpty()
                 .last().extracting(OperationProgress::getState).isEqualTo(OperationProgress.State.DONE);
 
@@ -206,7 +208,9 @@ class WorkspaceServiceIntegrationTest {
         workspace = workspaceService.updateConnections(workspace,
                 List.of(connection.toBuilder().clearProjectNames().projectName("project1").build()));
         applicationEvents.clear();
-        requireDone(workspaceService.discoverProjects(workspace));
+        // fails with an exception if the discovery fails
+        workspaceService.discoverProjects(workspace, _ -> {
+        });
 
         // "project1" is still there, "project2" has been deleted
         assertThat(projectService.findAllByWorkspaceId(workspace.getId()))
@@ -227,7 +231,9 @@ class WorkspaceServiceIntegrationTest {
         TestProjectConnection testProjectConnection = TestProjectConnection.builder().projectName("project1").build();
         workspace = workspaceService.updateConnections(workspace, List.of(testProjectConnection));
 
-        requireDone(workspaceService.discoverProjects(workspace));
+        // fails with an exception if the discovery fails
+        workspaceService.discoverProjects(workspace, _ -> {
+        });
         assertThat(projectService.findAllByWorkspaceId(workspace.getId())).hasSize(1);
 
         workspaceService.deleteWorkspace(workspace);
@@ -257,7 +263,9 @@ class WorkspaceServiceIntegrationTest {
         Workspace workspace = workspaceService.createWorkspace(name);
         TestProjectConnection connection = TestProjectConnection.builder().projectName("project1").build();
         workspace = workspaceService.updateConnections(workspace, List.of(connection));
-        requireDone(workspaceService.discoverProjects(workspace));
+        // fails with an exception if the discovery fails
+        workspaceService.discoverProjects(workspace, _ -> {
+        });
 
         Path folderWithoutWorkspaceFile = Files.createDirectories(workspacesDirectory.resolve("no-workspace-file"));
 

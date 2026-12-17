@@ -19,4 +19,5 @@ public class PatchOperationAssertions {
         assertThat(detail).isInstanceOf(detailType);
         return detailType.cast(detail);
     }
+
 }

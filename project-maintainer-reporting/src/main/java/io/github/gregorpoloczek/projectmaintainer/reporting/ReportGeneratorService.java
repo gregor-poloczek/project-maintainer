@@ -10,6 +10,7 @@ import io.github.gregorpoloczek.projectmaintainer.analysis.service.fulltext.Proj
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.GenericOperationProgress;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.GenericOperationProgress.GenericOperationProgressBuilder;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress.State;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgressListener;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectFileLocation;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
@@ -44,6 +45,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -53,14 +58,16 @@ import org.apache.commons.io.FilenameUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
-import reactor.core.Disposable;
-import reactor.core.publisher.Flux;
-import reactor.core.scheduler.Schedulers;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class ReportGeneratorService {
+
+    /**
+     * Number of projects analyzed at the same time while generating a report.
+     */
+    private static final int ANALYSIS_PARALLELISM = Runtime.getRuntime().availableProcessors();
 
     private final LabelService labelService;
     private final WorkingCopyService workingCopyService;
@@ -116,55 +123,89 @@ public class ReportGeneratorService {
                 .toList();
     }
 
-    public Flux<GenericOperationProgress<ProjectReport>> generateProjectReport(String workspaceId, String reportId) {
-        ReportConfig reportConfig = this.reportConfigs.get(reportId);
+    /**
+     * Generates the given report for all attached projects of the given workspace. The projects are analyzed in
+     * parallel beforehand.
+     * <p>
+     * Blocks until the report has been generated. Each analyzed project is reported as {@code RUNNING} progress
+     * carrying the report so far, the outcome ({@code DONE} carrying the report, or {@code FAILED}) is reported once to
+     * the given listener.
+     *
+     * @return the generated report
+     */
+    public ProjectReport generateProjectReport(String workspaceId, String reportId,
+                                               OperationProgressListener<ProjectReport, GenericOperationProgress<ProjectReport>> progressListener) {
+        try {
+            ReportConfig reportConfig = this.reportConfigs.get(reportId);
+            if (reportConfig == null) {
+                throw new IllegalArgumentException("Cannot find report definition with id " + reportId);
+            }
+            if (!(reportConfig instanceof ProjectReportConfig projectReportConfig)) {
+                throw new IllegalArgumentException("Report definition is not of type project-report");
+            }
 
-        if (reportConfig == null) {
-            return Flux.error(new IllegalArgumentException(
-                    "Cannot find report definition with id " + reportId));
-        }
-        if (!(reportConfig instanceof ProjectReportConfig)) {
-            return Flux.error(new IllegalArgumentException(
-                    "Report definition is not of type project-report"));
-        }
+            List<Project> projects = projectService.findAllByWorkspaceId(workspaceId)
+                    .stream()
+                    .filter(workingCopyService::isAttached).toList();
 
-        List<Project> projects = projectService.findAllByWorkspaceId(workspaceId)
-                .stream()
-                .filter(workingCopyService::isAttached).toList();
+            ProjectReport report = this.buildReport(projectReportConfig);
 
-        ProjectReport report = this.buildReport((ProjectReportConfig) reportConfig);
-
-        return Flux.create(sink -> {
             GenericOperationProgressBuilder<ProjectReport> progress =
-                    GenericOperationProgress.<ProjectReport>builder().result(report);
+                    GenericOperationProgress.<ProjectReport>builder()
+                            .result(report)
+                            .progressTotal(projects.size());
+            progressListener.onProgress(progress.state(State.SCHEDULED).progressCurrent(0).build());
 
-            AtomicInteger analyzed = new AtomicInteger(0);
-            sink.next(progress.state(State.SCHEDULED)
-                    .progressCurrent(analyzed.get())
-                    .progressTotal(projects.size())
+            this.analyzeAndAddToReport(projects, projectReportConfig, report, progress, progressListener);
+
+            progressListener.onProgress(progress.state(State.DONE).progressCurrent(projects.size()).build());
+            return report;
+        } catch (RuntimeException e) {
+            // every kind of failure is reported exactly once
+            progressListener.onProgress(GenericOperationProgress.<ProjectReport>builder()
+                    .state(State.FAILED)
+                    .throwable(e)
                     .build());
+            throw e;
+        }
+    }
 
-            Disposable inner = Flux.fromIterable(projects)
-                    .flatMap(project -> projectAnalysisService
-                            .analyze(project)
-                            .subscribeOn(Schedulers.parallel())
-                            .last()
-                            .thenReturn(project))
-                    .doOnNext(project -> {
-                        addToReport(report, (ProjectReportConfig) reportConfig, project);
-                        sink.next(progress.state(State.RUNNING).progressCurrent(analyzed.incrementAndGet()).build());
-                    })
-                    .doOnComplete(() -> {
-                        sink.next(progress.state(State.DONE).progressCurrent(analyzed.get()).build());
-                        sink.complete();
-                    })
-                    .doOnError(sink::error)
-                    .subscribe();
-
-            sink.onDispose(inner);
-        });
-
-
+    /**
+     * Analyzes the given projects in parallel, and adds each of them to the report as soon as it has been analyzed.
+     * Adding to the report and reporting the progress happen one at a time. If one analysis fails, the others are
+     * cancelled.
+     */
+    private void analyzeAndAddToReport(List<Project> projects, ProjectReportConfig reportConfig, ProjectReport report,
+                                       GenericOperationProgressBuilder<ProjectReport> progress,
+                                       OperationProgressListener<ProjectReport, GenericOperationProgress<ProjectReport>> progressListener) {
+        Object lock = new Object();
+        AtomicInteger analyzed = new AtomicInteger(0);
+        ExecutorService executor = Executors.newFixedThreadPool(ANALYSIS_PARALLELISM);
+        try {
+            List<Future<?>> analyses = projects.stream()
+                    .<Future<?>>map(project -> executor.submit(() -> {
+                        projectAnalysisService.analyze(project, _ -> {
+                        });
+                        synchronized (lock) {
+                            addToReport(report, reportConfig, project);
+                            progressListener.onProgress(progress.state(State.RUNNING)
+                                    .progressCurrent(analyzed.incrementAndGet())
+                                    .build());
+                        }
+                    }))
+                    .toList();
+            for (Future<?> analysis : analyses) {
+                analysis.get();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Report generation has been interrupted", e);
+        } catch (ExecutionException e) {
+            throw e.getCause() instanceof RuntimeException re ? re : new IllegalStateException(e.getCause());
+        } finally {
+            // cancels the remaining analyses on failure or interrupt
+            executor.shutdownNow();
+        }
     }
 
     private void addToReport(ProjectReport report, ProjectReportConfig reportConfig, Project project) {

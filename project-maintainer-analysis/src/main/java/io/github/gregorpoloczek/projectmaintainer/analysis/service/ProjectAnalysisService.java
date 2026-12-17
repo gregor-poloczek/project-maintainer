@@ -7,7 +7,9 @@ import io.github.gregorpoloczek.projectmaintainer.analysis.service.fulltext.anal
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.fulltext.ProjectFullTextSearchService;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress.State;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationFailedException;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgressListener;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress.ProjectOperationProgressBuilder;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectFileLocation;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
@@ -28,8 +30,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.FluxSink;
 
 @Service
 @Slf4j
@@ -46,38 +46,50 @@ public class ProjectAnalysisService {
 
     Map<FQPN, String> lastAnalyzedCommitHash = Collections.synchronizedMap(new HashMap<>());
 
-    public Flux<ProjectOperationProgress<Void>> analyze(@NonNull ProjectRelatable projectRelatable) {
-        return Flux.create(sink -> {
+    /**
+     * Analyzes the given project (full text index, labels, dependencies), unless its latest commit has already been
+     * analyzed.
+     * <p>
+     * Blocks until the analysis has finished. The outcome ({@code DONE} or {@code FAILED}) is reported once to the given
+     * listener.
+     *
+     * @throws ProjectOperationFailedException if the analysis failed
+     */
+    public void analyze(@NonNull ProjectRelatable projectRelatable,
+                        ProjectOperationProgressListener<Void> progressListener) {
+        FQPN fqpn = projectRelatable.getFQPN();
+
+        try {
             Project project = projectService.require(projectRelatable);
             WorkingCopy workingCopy = workingCopyService.require(projectRelatable);
-            FQPN fqpn = projectRelatable.getFQPN();
 
-            try {
-                log.debug("Analyzing project \"{}\".", fqpn);
-                sink.next(ProjectOperationProgress.<Void>builder()
-                        .fqpn(fqpn)
-                        .state(OperationProgress.State.SCHEDULED)
-                        .build());
-                // TODO possible thread starvation?
-                workingCopy.withReadLock(() -> {
-                    final AnalysisContextImpl context = new AnalysisContextImpl(project, workingCopy);
-                    this.performAnalysis(context, sink);
-                });
-                sink.complete();
-            } catch (RuntimeException e) {
-                log.error("Unexpected error during project analysis of \"%s\".".formatted(fqpn), e);
-                sink.next(ProjectOperationProgress.<Void>builder()
-                        .fqpn(fqpn).state(OperationProgress.State.FAILED).build());
-                sink.error(e);
-            }
-        });
-
+            log.debug("Analyzing project \"{}\".", fqpn);
+            progressListener.onProgress(ProjectOperationProgress.<Void>builder()
+                    .fqpn(fqpn)
+                    .state(OperationProgress.State.SCHEDULED)
+                    .build());
+            // TODO possible thread starvation?
+            workingCopy.withReadLock(() -> {
+                final AnalysisContextImpl context = new AnalysisContextImpl(project, workingCopy);
+                this.performAnalysis(context, progressListener);
+            });
+        } catch (RuntimeException e) {
+            log.error("Unexpected error during project analysis of \"%s\".".formatted(fqpn), e);
+            // every kind of failure is reported exactly once
+            ProjectOperationProgress<Void> failed = ProjectOperationProgress.<Void>builder()
+                    .fqpn(fqpn)
+                    .throwable(e)
+                    .state(OperationProgress.State.FAILED)
+                    .build();
+            progressListener.onProgress(failed);
+            throw new ProjectOperationFailedException(failed, e);
+        }
     }
 
 
     private boolean performAnalysis(
             final AnalysisContextImpl context,
-            FluxSink<ProjectOperationProgress<Void>> sink) {
+            ProjectOperationProgressListener<Void> progressListener) {
         final Project project = context.getProject();
 
         int total = this.projectAnalyzers.size() + 1;
@@ -89,39 +101,39 @@ public class ProjectAnalysisService {
                         .progressTotal(total)
                         .progressCurrent(0);
 
-        sink.next(progress.state(State.STARTED).progressCurrent(total).build());
+        progressListener.onProgress(progress.state(State.STARTED).progressCurrent(total).build());
 
         String latestHash = context.getWorkingCopy().getLatestCommit().map(Commit::getHash).orElse("NO-HASH");
         if (Objects.equals(latestHash,
                 this.lastAnalyzedCommitHash.get(context.getProject().getMetaData().getFQPN()))) {
-            sink.next(progress.state(State.DONE).progressCurrent(total).build());
+            progressListener.onProgress(progress.state(State.DONE).progressCurrent(total).build());
             return false;
         }
 
-        sink.next(progress.state(State.RUNNING).progressCurrent(current).build());
+        progressListener.onProgress(progress.state(State.RUNNING).progressCurrent(current).build());
 
         List<ProjectFileLocation> locations = context.files().findLocations("\\.(java|json|js|ts|groovy|html)$");
         this.projectFullTextSearchService.index(context, locations);
-        sink.next(progress.state(State.RUNNING).progressCurrent(current++).build());
+        progressListener.onProgress(progress.state(State.RUNNING).progressCurrent(current++).build());
 
         for (ProjectAnalyzer analyzer : this.projectAnalyzers) {
             try {
                 log.trace("Analyzing {} with {}", project.getFQPN(), analyzer.getClass().getSimpleName());
                 analyzer.analyze(context);
             } catch (RuntimeException e) {
-                // TODO an sink propagieren??
+                // TODO an progressListener propagieren??
                 log.error("Could not invoke analyzer %s on project %s".formatted(
                         analyzer.getClass().getSimpleName(), project.getMetaData().getFQPN()), e);
             }
 
-            sink.next(progress.state(State.RUNNING).progressCurrent(current++).build());
+            progressListener.onProgress(progress.state(State.RUNNING).progressCurrent(current++).build());
         }
 
         this.lastAnalyzedCommitHash.put(context.getFQPN(), latestHash);
 
         this.saveAnalysisResult(context);
 
-        sink.next(progress.state(State.DONE).progressCurrent(current).build());
+        progressListener.onProgress(progress.state(State.DONE).progressCurrent(current).build());
         return true;
     }
 

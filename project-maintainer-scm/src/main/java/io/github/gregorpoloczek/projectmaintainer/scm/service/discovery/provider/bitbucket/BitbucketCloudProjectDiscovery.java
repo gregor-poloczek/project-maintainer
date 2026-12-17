@@ -161,17 +161,17 @@ public class BitbucketCloudProjectDiscovery implements ProjectDiscovery<Bitbucke
     }
 
     @Override
-    public Mono<Object> closePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+    public void closePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
         BitbucketCloudRepositoryIdentifier id = BitbucketCloudRepositoryIdentifier.of(projectRelatable);
         V2PullRequestsApi pullRequestsApi = new V2PullRequestsApi(createApiClient(id));
 
-        return pullRequestsApi.declinePullRequest(id.getBitbucketWorkspace(), id.getBitbucketSlug(),
+        pullRequestsApi.declinePullRequest(id.getBitbucketWorkspace(), id.getBitbucketSlug(),
                         Integer.valueOf(pullRequest.getId().toString()))
-                .cast(Object.class);
+                .block();
     }
 
     @Override
-    public Mono<PullRequest> createPullRequest(ProjectRelatable projectRelatable, PullRequestCreation pullRequest) {
+    public PullRequest createPullRequest(ProjectRelatable projectRelatable, PullRequestCreation pullRequest) {
         BitbucketCloudRepositoryIdentifier id = BitbucketCloudRepositoryIdentifier.of(projectRelatable);
         V2PullRequestsApi pullRequestsApi = new V2PullRequestsApi(createApiClient(id));
 
@@ -182,7 +182,10 @@ public class BitbucketCloudProjectDiscovery implements ProjectDiscovery<Bitbucke
                 .closeSourceBranch(true);
 
         return pullRequestsApi.createPullRequest(id.getBitbucketWorkspace(), id.getBitbucketSlug(), body)
-                .map(BitbucketCloudProjectDiscovery::convert);
+                .map(BitbucketCloudProjectDiscovery::convert)
+                .blockOptional()
+                .orElseThrow(() -> new IllegalStateException("No pull request has been created for %s"
+                        .formatted(projectRelatable.getFQPN())));
     }
 
 
@@ -205,12 +208,14 @@ public class BitbucketCloudProjectDiscovery implements ProjectDiscovery<Bitbucke
     }
 
     @Override
-    public Mono<List<PullRequest>> getOpenPullRequests(ProjectRelatable projectRelatable) {
+    public List<PullRequest> getOpenPullRequests(ProjectRelatable projectRelatable) {
         return getAllPullRequests(BitbucketCloudRepositoryIdentifier.of(projectRelatable), "OPEN")
                 .flatMapIterable(V2PaginatedPullRequests::getValues)
                 .map(BitbucketCloudProjectDiscovery::convert)
                 .map(PullRequest.class::cast)
-                .collectList();
+                .collectList()
+                .blockOptional()
+                .orElse(List.of());
     }
 
     private Flux<V2PaginatedPullRequests> getAllPullRequests(BitbucketCloudRepositoryIdentifier id, String state) {

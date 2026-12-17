@@ -2,7 +2,10 @@ package io.github.gregorpoloczek.projectmaintainer.scm.service.git;
 
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress.State;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationFailedException;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationInterruptedException;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgressListener;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.ProjectDiscovery;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.ProjectDiscovery.PullRequestCreation;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.PullRequest;
@@ -29,6 +32,8 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.ListBranchCommand.ListMode;
 import org.eclipse.jgit.api.ResetCommand;
@@ -41,8 +46,6 @@ import org.eclipse.jgit.submodule.SubmoduleWalk;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.springframework.stereotype.Service;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
 
 import static java.util.stream.Collectors.toCollection;
 
@@ -55,107 +58,126 @@ public class GitService {
     private final WorkspaceService workspaceService;
     private final ProjectService projectService;
 
-    public Flux<ProjectOperationProgress<PullResult>> pull(@NonNull WorkingCopy workingCopy) {
+    public PullResult pull(@NonNull WorkingCopy workingCopy, ProjectOperationProgressListener<PullResult> progressListener) {
+        progressListener.onProgress(ProjectOperationProgress.<PullResult>builder().fqpn(workingCopy.getFQPN())
+                .state(State.SCHEDULED)
+                .message("Pulling ...")
+                .build());
 
-        return Flux.create(sink -> {
-            sink.next(ProjectOperationProgress.<PullResult>builder()
-                    .fqpn(workingCopy.getFQPN())
-                    .state(State.SCHEDULED)
-                    .message("Pulling ...")
+        try {
+            PullResult result = pullInternal(workingCopy, progressListener);
+            progressListener.onProgress(ProjectOperationProgress.<PullResult>builder().fqpn(workingCopy.getFQPN())
+                    .state(State.DONE)
+                    .progressCurrent(1)
+                    .progressTotal(1)
+                    .result(result)
                     .build());
-            try {
-                PullResult pullResult = workingCopy.withWriteLockAndThrowing(() -> {
-                    final File directory = workingCopy.getDirectory();
-                    // TODO [Working-Copy] configure transport not to not use credentials at the first attempt
-                    try (Git git = Git.open(directory)) {
-                        log.info("Pulling \"{}\".", directory);
+            return result;
+        } catch (Exception e) {
+            log.error("Pulling failed.", e);
+            ProjectOperationProgress<PullResult> progress = ProjectOperationProgress.<PullResult>builder().fqpn(workingCopy.getFQPN())
+                    .throwable(e)
+                    .state(State.FAILED)
+                    .build();
+            progressListener.onProgress(progress);
+            throw new ProjectOperationFailedException(progress, e);
+        }
+    }
 
-                        var p = this.createGitActionContext(workingCopy, git)
-                                .command(Git::pull)
-                                .setProgressMonitor(new GitOperationProgressMonitor<>(sink, workingCopy.getFQPN()))
-                                .call();
+    private @NonNull PullResult pullInternal(@NonNull WorkingCopy workingCopy, ProjectOperationProgressListener<PullResult> progressListener) throws Exception {
+        return workingCopy.withWriteLockAndThrowing(() -> {
+            final File directory = workingCopy.getDirectory();
+            // TODO [Working-Copy] configure transport not to not use credentials at the first attempt
+            try (Git git = Git.open(directory)) {
+                log.info("Pulling \"{}\".", directory);
 
-                        log.info("Pulled \"{}\" successfully.", directory);
-                        return new PullResult(Commit.of((RevCommit) p.getMergeResult().getNewHead()));
-                    }
-                });
-                sink.next(ProjectOperationProgress.<PullResult>builder()
-                        .fqpn(workingCopy.getFQPN())
-                        .state(State.DONE)
-                        .progressCurrent(1)
-                        .progressTotal(1)
-                        .result(pullResult)
-                        .build());
-                sink.complete();
+                var p = this.createGitActionContext(workingCopy, git)
+                        .command(Git::pull)
+                        .setProgressMonitor(new BlockingGitOperationProgressMonitor<>(progressListener, workingCopy.getFQPN()))
+                        .call();
 
-            } catch (Exception e) {
-                log.error("Pulling failed.", e);
-                sink.next(ProjectOperationProgress.<PullResult>builder()
-                        .fqpn(workingCopy.getFQPN())
-                        .throwable(e)
-                        .state(State.FAILED)
-                        .build());
-                sink.error(e);
+                log.info("Pulled \"{}\" successfully.", directory);
+                return new PullResult(Commit.of((RevCommit) p.getMergeResult().getNewHead()));
             }
         });
     }
 
-    public Flux<ProjectOperationProgress<CloneResult>> clone(@NonNull final WorkingCopy workingCopy) {
-        return Flux.<ProjectOperationProgress<CloneResult>>create(sink -> {
-            sink.next(ProjectOperationProgress.<CloneResult>builder()
-                    .fqpn(workingCopy.getFQPN())
+
+    public CloneResult clone(@NonNull final WorkingCopy workingCopy, ProjectOperationProgressListener<CloneResult> progressListener) {
+        // a working copy existing before must never be removed, not even if cloning is interrupted
+        final boolean existedBefore = workingCopy.getDirectory().exists();
+        try {
+            progressListener.onProgress(ProjectOperationProgress.<CloneResult>builder().fqpn(workingCopy.getFQPN())
                     .state(State.SCHEDULED)
                     .message("Cloning ...")
                     .build());
-            CloneResult cloneResult = workingCopy.withWriteLock(() -> {
-                final File directory = workingCopy.getDirectory();
-                final URI uri = workingCopy.getURI();
-                if (directory.exists()) {
-                    log.error("Project \"{}\" has already been cloned", workingCopy.getFQPN());
-                    throw new IllegalStateException("Project already cloned");
-                }
 
-                final CredentialsProvider credentialProvider = getCredentialsProvider(workingCopy);
-
-                try {
-                    log.info("Cloning \"{}\".", workingCopy.getFQPN());
-                    Git.cloneRepository().setURI(uri.toString())
-                            .setDirectory(directory)
-                            .setCredentialsProvider(credentialProvider)
-                            .setProgressMonitor(new GitOperationProgressMonitor<>(sink, workingCopy.getFQPN()))
-                            .call().close();
-
-                    final Optional<Commit> commit =
-                            this.getLatestCommitHash(workingCopy);
-
-                    final String currentBranch =
-                            this.getCurrentBranch(workingCopy);
-
-                    log.info("Cloned \"{}\" successfully.", workingCopy.getFQPN());
-                    return new CloneResult(commit.orElse(null), currentBranch);
-                } catch (GitAPIException e) {
-                    log.error("Cloning failed.", e);
-                    sink.next(ProjectOperationProgress.<CloneResult>builder()
-                            .fqpn(workingCopy.getFQPN())
-                            .throwable(e)
-                            .state(State.FAILED)
-                            .build());
-                    throw new IllegalStateException(e);
-                }
-            });
-            sink.next(ProjectOperationProgress.<CloneResult>builder()
-                    .fqpn(workingCopy.getFQPN())
+            CloneResult result = cloneInternal(workingCopy, progressListener);
+            progressListener.onProgress(ProjectOperationProgress.<CloneResult>builder().fqpn(workingCopy.getFQPN())
                     .state(OperationProgress.State.DONE)
                     .progressCurrent(1)
                     .progressTotal(1)
-                    .result(cloneResult)
+                    .result(result)
                     .build());
-            sink.complete();
-        }).onErrorResume(t -> Flux.just(ProjectOperationProgress.<CloneResult>builder()
-                .fqpn(workingCopy.getFQPN())
-                .state(State.FAILED)
-                .throwable(t)
-                .build()).concatWith(Mono.error(t)));
+            return result;
+        } catch (Exception e) {
+            // the interruption is wrapped by JGit, hence it is searched in the causes
+            boolean interrupted = ExceptionUtils.throwableOfType(e, ProjectOperationInterruptedException.class) != null;
+            if (interrupted && !existedBefore) {
+                this.removePartialWorkingCopy(workingCopy);
+            }
+
+            ProjectOperationProgress<CloneResult> progress = ProjectOperationProgress.<CloneResult>builder().fqpn(workingCopy.getFQPN())
+                    .throwable(e)
+                    .state(State.FAILED)
+                    .build();
+            progressListener.onProgress(progress);
+            throw new ProjectOperationFailedException(progress, e);
+        }
+    }
+
+
+    private void removePartialWorkingCopy(WorkingCopy workingCopy) {
+        log.info("Cloning \"{}\" has been interrupted, removing partially cloned working copy.", workingCopy.getFQPN());
+        try {
+            FileUtils.deleteDirectory(workingCopy.getDirectory());
+        } catch (IOException e) {
+            log.error("Could not remove partially cloned working copy at {}.", workingCopy.getDirectory(), e);
+        }
+    }
+
+    private @NonNull CloneResult cloneInternal(@NonNull WorkingCopy workingCopy, ProjectOperationProgressListener<CloneResult> progressListener) {
+        return workingCopy.withWriteLock(() -> {
+            final File directory = workingCopy.getDirectory();
+            final URI uri = workingCopy.getURI();
+            if (directory.exists()) {
+                log.error("Project \"{}\" has already been cloned", workingCopy.getFQPN());
+                throw new IllegalStateException("Project already cloned");
+            }
+
+            final CredentialsProvider credentialProvider = getCredentialsProvider(workingCopy);
+
+            try {
+                log.info("Cloning \"{}\".", workingCopy.getFQPN());
+                Git.cloneRepository().setURI(uri.toString())
+                        .setDirectory(directory)
+                        .setCredentialsProvider(credentialProvider)
+                        .setProgressMonitor(new BlockingGitOperationProgressMonitor<>(progressListener, workingCopy.getFQPN()))
+                        .call().close();
+
+                final Optional<Commit> commit =
+                        this.getLatestCommitHash(workingCopy);
+
+                final String currentBranch =
+                        this.getCurrentBranch(workingCopy);
+
+                log.info("Cloned \"{}\" successfully.", workingCopy.getFQPN());
+                return new CloneResult(commit.orElse(null), currentBranch);
+            } catch (GitAPIException e) {
+                log.error("Cloning failed.", e);
+                throw new IllegalStateException(e);
+            }
+        });
     }
 
     private Optional<Commit> getLatestCommitHash(@NonNull final WorkingCopy workingCopy) {
@@ -186,12 +208,17 @@ public class GitService {
     }
 
 
-    public Mono<List<PullRequest>> getOpenPullRequests(ProjectRelatable projectRelatable) {
+    /**
+     * Returns the open pull requests of the given project.
+     */
+    public List<PullRequest> findOpenPullRequests(ProjectRelatable projectRelatable) {
         return getProjectDiscovery(projectRelatable).getOpenPullRequests(projectRelatable);
     }
 
-    public Mono<PullRequest> createPullRequest(ProjectRelatable projectRelatable,
-                                               PullRequestCreation pullRequestCreation) {
+    /**
+     * Creates a pull request for the given project.
+     */
+    public PullRequest createPullRequest(ProjectRelatable projectRelatable, PullRequestCreation pullRequestCreation) {
         return getProjectDiscovery(projectRelatable).createPullRequest(projectRelatable, pullRequestCreation);
     }
 
@@ -203,8 +230,11 @@ public class GitService {
                 .orElseThrow(() -> new IllegalStateException("No project discovery found for %s".formatted(type)));
     }
 
-    public Mono<Object> closePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
-        return getProjectDiscovery(projectRelatable).closePullRequest(projectRelatable, pullRequest);
+    /**
+     * Closes (declines) the given pull request of the given project.
+     */
+    public void closePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+        getProjectDiscovery(projectRelatable).closePullRequest(projectRelatable, pullRequest);
     }
 
     public void resetAndStayInBranch(@NonNull WorkingCopy workingCopy) {

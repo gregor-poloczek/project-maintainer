@@ -1,19 +1,18 @@
 package io.github.gregorpoloczek.projectmaintainer.patching.service.patch.execution;
 
-import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgressListener;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress.ProjectOperationProgressBuilder;
 import lombok.extern.slf4j.Slf4j;
-import reactor.core.publisher.FluxSink;
 
 @Slf4j
 public class ProgressSink<T> {
 
     private final ProjectOperationProgressBuilder<T> builder;
-    FluxSink<ProjectOperationProgress<T>> sink;
+    private final ProjectOperationProgressListener<T> listener;
 
-    public ProgressSink(FluxSink<ProjectOperationProgress<T>> sink,
-            ProjectOperationProgressBuilder<T> builder) {
-        this.sink = sink;
+    public ProgressSink(ProjectOperationProgressListener<T> listener,
+                        ProjectOperationProgressBuilder<T> builder) {
+        this.listener = listener;
         this.builder = builder;
     }
 
@@ -52,7 +51,7 @@ public class ProgressSink<T> {
         }
         log.info("{}/{} : {}", currentProgress, totalProgress, message);
 
-        this.sink.next(builder.progressTotal(totalProgress)
+        this.listener.onProgress(builder.progressTotal(totalProgress)
                 .progressCurrent(currentProgress)
                 .message(this.message)
                 .build());

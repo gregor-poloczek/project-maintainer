@@ -1,6 +1,10 @@
 package io.github.gregorpoloczek.projectmaintainer.patching.service.patch;
 
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.InterruptableProjectOperationProgressListener;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationFailedException;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationInterruptedException;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgressListener;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.PullRequest;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
@@ -49,9 +53,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.StreamSupport;
+
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -138,7 +143,7 @@ public class PatchServiceIntegrationTest {
 
         // create a preview
         ProjectOperationProgress<PatchExecutionResult> previewProgress =
-                requireDone(patchService.previewPatch(project, NoOpTestPatch.ID, List.of(), DIFF_CONTEXT_SIZE));
+                requireDone(listener -> patchService.previewPatch(project, NoOpTestPatch.ID, List.of(), DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         assertThat(requireDetail(previewProgress, PatchExecutionResult.NoopResultDetail.class)).satisfies(detail -> {
             assertThat(detail.getName()).isEqualTo("No-Op");
@@ -151,7 +156,10 @@ public class PatchServiceIntegrationTest {
         Project project = createWorkspaceWithSingleRepository();
 
         // the patch declares parameters, but no arguments are passed for them
-        assertThatThrownBy(() -> patchService.applyPatch(project, MultipurposeTestPatch.ID, List.of(), DIFF_CONTEXT_SIZE))
+        assertThatThrownBy(() -> patchService.applyPatch(project, MultipurposeTestPatch.ID, List.of(), DIFF_CONTEXT_SIZE,
+                ProjectOperationProgressListener.empty()))
+                .isInstanceOf(ProjectOperationFailedException.class)
+                .cause()
                 .isInstanceOfSatisfying(PatchParameterArgumentMissingException.class, e -> {
                     assertThat(e.getPatchId()).isEqualTo(MultipurposeTestPatch.ID);
                     assertThat(e.getParameterId()).isEqualTo(MultipurposeTestPatch.Parameters.ADD_FILENAME);
@@ -163,14 +171,13 @@ public class PatchServiceIntegrationTest {
         Project project = createWorkspaceWithSingleRepository();
 
         ProjectOperationProgress<PatchExecutionResult> previewProgress =
-                requireDone(patchService.previewPatch(project, MultipurposeTestPatch.ID,
+                requireDone(listener -> patchService.previewPatch(project, MultipurposeTestPatch.ID,
                         arguments(MultipurposeTestPatch.ID)
                                 .argument(MultipurposeTestPatch.Parameters.ADD_FILENAME, RepositoryToc.NEWFILE_TXT)
                                 .argument(MultipurposeTestPatch.Parameters.EDIT_FILENAME, RepositoryToc.TWO_TXT)
                                 .argument(MultipurposeTestPatch.Parameters.DELETE_FILENAME, RepositoryToc.THREE_TXT)
                                 .emptyRemaining(),
-                        DIFF_CONTEXT_SIZE)
-                );
+                        DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         PatchExecutionResult.PreviewGeneratedResultDetail detail = requireDetail(previewProgress, PatchExecutionResult.PreviewGeneratedResultDetail.class);
         assertThat(detail.getName()).isEqualTo("Preview Generated");
@@ -218,13 +225,13 @@ public class PatchServiceIntegrationTest {
         Project project = createWorkspaceWithSingleRepository();
 
         ProjectOperationProgress<PatchExecutionResult> applyProgress =
-                requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID,
+                requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID,
                         arguments(MultipurposeTestPatch.ID)
                                 .argument(MultipurposeTestPatch.Parameters.ADD_FILENAME, RepositoryToc.NEWFILE_TXT)
                                 .argument(MultipurposeTestPatch.Parameters.EDIT_FILENAME, RepositoryToc.TWO_TXT)
                                 .argument(MultipurposeTestPatch.Parameters.DELETE_FILENAME, RepositoryToc.THREE_TXT)
                                 .emptyRemaining(),
-                        DIFF_CONTEXT_SIZE));
+                        DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         PatchExecutionResult.AppliedResultDetail detail = requireDetail(applyProgress, PatchExecutionResult.AppliedResultDetail.class);
         assertThat(detail.getName()).isEqualTo("Patch applied");
@@ -239,7 +246,7 @@ public class PatchServiceIntegrationTest {
         assertThat(detail.getCommitMessage()).isEqualTo("Applying patch \"MultipurposeTestPatch\": MultipurposeTestPatch");
 
         // the pull request reported in the result is the one that has been created
-        List<PullRequest> pullRequests = Objects.requireNonNull(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).block());
+        List<PullRequest> pullRequests = integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project);
         assertThat(pullRequests).singleElement()
                 .extracting(PullRequest::getId).isEqualTo(detail.getPullRequest().getId());
 
@@ -265,6 +272,36 @@ public class PatchServiceIntegrationTest {
     }
 
     @Test
+    void testApplyInterrupted() {
+        Project project = createWorkspaceWithSingleRepository();
+
+        // the operation is interrupted as soon as it starts checking for existing pull requests
+        AtomicReference<InterruptableProjectOperationProgressListener<PatchExecutionResult>> listenerReference =
+                new AtomicReference<>();
+        var interruptableListener = InterruptableProjectOperationProgressListener.<PatchExecutionResult>of(progress -> {
+            if ("Checking for existing PRs".equals(progress.getMessage())) {
+                listenerReference.get().interrupt();
+            }
+        });
+        listenerReference.set(interruptableListener);
+
+        assertThatThrownBy(() -> patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(),
+                DIFF_CONTEXT_SIZE, interruptableListener))
+                .isInstanceOf(ProjectOperationFailedException.class)
+                .cause()
+                .isInstanceOfSatisfying(ProjectOperationInterruptedException.class,
+                        e -> assertThat(e.getFQPN()).isEqualTo(project.getFQPN()));
+
+        // nothing has been applied ...
+        assertThat(remoteBranchExists(PATCH_BRANCH)).isFalse();
+        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project)).isEmpty();
+        // ... and the working copy can be used again
+        requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(),
+                DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
+        assertThat(remoteBranchExists(PATCH_BRANCH)).isTrue();
+    }
+
+    @Test
     void testApplyWithExistingRemoteBranch() {
         // the patch branch already exists in the remote repository, but there is no pull request for it
         // (it has to exist before attaching the project, so that the working copy knows about it)
@@ -272,8 +309,8 @@ public class PatchServiceIntegrationTest {
         Project project = createWorkspaceWithSingleRepository();
 
         ProjectOperationProgress<PatchExecutionResult> applyProgress =
-                requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(),
-                        DIFF_CONTEXT_SIZE));
+                requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(),
+                        DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         // the patch is blocked by the existing branch
         var detail = requireDetail(applyProgress, PatchExecutionResult.RemoteBranchExistsResultDetail.class);
@@ -281,7 +318,7 @@ public class PatchServiceIntegrationTest {
 
         // neither the branch has been changed, nor a pull request has been created
         assertThat(remoteCommitsBetween(DEFAULT_BRANCH, PATCH_BRANCH)).isEmpty();
-        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).block()).isEmpty();
+        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project)).isEmpty();
     }
 
     @Test
@@ -289,14 +326,13 @@ public class PatchServiceIntegrationTest {
         Project project = createWorkspaceWithSingleRepository();
 
         // a first application creates the remote branch and the pull request
-        requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(), DIFF_CONTEXT_SIZE));
-        PullRequest pullRequest = Objects.requireNonNull(
-                integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).block()).getFirst();
+        requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(), DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
+        PullRequest pullRequest = integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).getFirst();
 
         // applying the patch again
         ProjectOperationProgress<PatchExecutionResult> applyProgress =
-                requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(),
-                        DIFF_CONTEXT_SIZE));
+                requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(),
+                        DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         // the patch is blocked by the open pull request
         var detail = requireDetail(applyProgress, PatchExecutionResult.PullRequestStillOpenResultDetail.class);
@@ -305,7 +341,7 @@ public class PatchServiceIntegrationTest {
 
         // the existing branch and pull request remain as they were, nothing has been applied a second time
         assertThat(remoteCommitsBetween(DEFAULT_BRANCH, PATCH_BRANCH)).hasSize(1);
-        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).block())
+        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project))
                 .singleElement().extracting(PullRequest::getId).isEqualTo(pullRequest.getId());
     }
 
@@ -315,9 +351,9 @@ public class PatchServiceIntegrationTest {
         String customBranch = "custom/my-branch";
 
         ProjectOperationProgress<PatchExecutionResult> applyProgress =
-                requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID,
+                requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID,
                         addFileArguments().argument(WellKnownPatchParameters.BRANCH, customBranch),
-                        DIFF_CONTEXT_SIZE));
+                        DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         // the patch is applied in the given branch instead of the default patch branch
         var detail = requireDetail(applyProgress, PatchExecutionResult.AppliedResultDetail.class);
@@ -333,9 +369,9 @@ public class PatchServiceIntegrationTest {
         Project project = createWorkspaceWithSingleRepository();
 
         ProjectOperationProgress<PatchExecutionResult> applyProgress =
-                requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID,
+                requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID,
                         addFileArguments().argument(WellKnownPatchParameters.BRANCH, " "),
-                        DIFF_CONTEXT_SIZE));
+                        DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         // a blank branch is ignored, the default patch branch ("project-maintainer/<patch id>") is used instead
         var detail = requireDetail(applyProgress, PatchExecutionResult.AppliedResultDetail.class);
@@ -350,16 +386,16 @@ public class PatchServiceIntegrationTest {
 
         // the patch itself overrides the pull request title
         ProjectOperationProgress<PatchExecutionResult> applyProgress =
-                requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID,
+                requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID,
                         arguments(MultipurposeTestPatch.ID)
                                 .argument(MultipurposeTestPatch.Parameters.ADD_FILENAME, RepositoryToc.NEWFILE_TXT)
                                 .argument(MultipurposeTestPatch.Parameters.PULL_REQUEST_TITLE, customTitle)
                                 .emptyRemaining(),
-                        DIFF_CONTEXT_SIZE));
+                        DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         var detail = requireDetail(applyProgress, PatchExecutionResult.AppliedResultDetail.class);
         assertThat(detail.getPullRequest().getTitle()).isEqualTo(customTitle);
-        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).block())
+        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project))
                 .singleElement().extracting(PullRequest::getTitle).isEqualTo(customTitle);
     }
 
@@ -370,12 +406,12 @@ public class PatchServiceIntegrationTest {
 
         // the patch itself overrides the commit message
         ProjectOperationProgress<PatchExecutionResult> applyProgress =
-                requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID,
+                requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID,
                         arguments(MultipurposeTestPatch.ID)
                                 .argument(MultipurposeTestPatch.Parameters.ADD_FILENAME, RepositoryToc.NEWFILE_TXT)
                                 .argument(MultipurposeTestPatch.Parameters.COMMIT_MESSAGE, customCommitMessage)
                                 .emptyRemaining(),
-                        DIFF_CONTEXT_SIZE));
+                        DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         var detail = requireDetail(applyProgress, PatchExecutionResult.AppliedResultDetail.class);
         assertThat(detail.getCommitMessage()).isEqualTo(customCommitMessage);
@@ -390,8 +426,8 @@ public class PatchServiceIntegrationTest {
 
         // nothing was applied before, hence there is nothing to stop
         ProjectOperationProgress<PatchStopResult> stopProgress =
-                requireDone(patchService.stopPatch(project, MultipurposeTestPatch.ID,
-                        emptyMultipurposeArguments()));
+                requireDone(listener -> patchService.stopPatch(project, MultipurposeTestPatch.ID,
+                        emptyMultipurposeArguments(), listener), PatchStopResult.class);
 
         requireDetail(stopProgress, PatchStopResult.NoopResultDetail.class);
     }
@@ -404,8 +440,8 @@ public class PatchServiceIntegrationTest {
         Project project = createWorkspaceWithSingleRepository();
 
         ProjectOperationProgress<PatchStopResult> stopProgress =
-                requireDone(patchService.stopPatch(project, MultipurposeTestPatch.ID,
-                        emptyMultipurposeArguments()));
+                requireDone(listener -> patchService.stopPatch(project, MultipurposeTestPatch.ID,
+                        emptyMultipurposeArguments(), listener), PatchStopResult.class);
 
         var detail = requireDetail(stopProgress, PatchStopResult.DoneResultDetail.class);
         assertThat(detail.getRemoteBranch().getName()).isEqualTo(PATCH_BRANCH);
@@ -420,23 +456,22 @@ public class PatchServiceIntegrationTest {
         Project project = createWorkspaceWithSingleRepository();
 
         // applying the patch creates both the remote branch and the pull request
-        requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID,
+        requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID,
                 addFileArguments(),
-                DIFF_CONTEXT_SIZE));
+                DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
         assertThat(remoteBranchExists(PATCH_BRANCH)).isTrue();
-        PullRequest pullRequest = Objects.requireNonNull(
-                integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).block()).getFirst();
+        PullRequest pullRequest = integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).getFirst();
 
         ProjectOperationProgress<PatchStopResult> stopProgress =
-                requireDone(patchService.stopPatch(project, MultipurposeTestPatch.ID,
-                        emptyMultipurposeArguments()));
+                requireDone(listener -> patchService.stopPatch(project, MultipurposeTestPatch.ID,
+                        emptyMultipurposeArguments(), listener), PatchStopResult.class);
 
         var detail = requireDetail(stopProgress, PatchStopResult.DoneResultDetail.class);
         assertThat(detail.getRemoteBranch().getName()).isEqualTo(PATCH_BRANCH);
         assertThat(detail.getPullRequest()).get().extracting(PullRequest::getId).isEqualTo(pullRequest.getId());
 
         // the pull request has been closed and the remote branch has been deleted
-        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).block()).isEmpty();
+        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project)).isEmpty();
         assertThat(remoteBranchExists(PATCH_BRANCH)).isFalse();
     }
 
@@ -446,18 +481,18 @@ public class PatchServiceIntegrationTest {
         String customBranch = "custom/my-branch";
 
         // the patch has been applied in a custom branch
-        requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID,
-                addFileArguments().argument(WellKnownPatchParameters.BRANCH, customBranch), DIFF_CONTEXT_SIZE));
+        requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID,
+                addFileArguments().argument(WellKnownPatchParameters.BRANCH, customBranch), DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         // stopping with the same branch finds the pull request and the branch
         ProjectOperationProgress<PatchStopResult> stopProgress =
-                requireDone(patchService.stopPatch(project, MultipurposeTestPatch.ID,
-                        emptyMultipurposeArguments().argument(WellKnownPatchParameters.BRANCH, customBranch)));
+                requireDone(listener -> patchService.stopPatch(project, MultipurposeTestPatch.ID,
+                        emptyMultipurposeArguments().argument(WellKnownPatchParameters.BRANCH, customBranch), listener), PatchStopResult.class);
 
         var detail = requireDetail(stopProgress, PatchStopResult.DoneResultDetail.class);
         assertThat(detail.getRemoteBranch().getName()).isEqualTo(customBranch);
         assertThat(detail.getPullRequest()).isPresent();
-        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).block()).isEmpty();
+        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project)).isEmpty();
         assertThat(remoteBranchExists(customBranch)).isFalse();
     }
 
@@ -467,16 +502,16 @@ public class PatchServiceIntegrationTest {
         String customBranch = "custom/my-branch";
 
         // the patch has been applied in a custom branch
-        requireDone(patchService.applyPatch(project, MultipurposeTestPatch.ID,
-                addFileArguments().argument(WellKnownPatchParameters.BRANCH, customBranch), DIFF_CONTEXT_SIZE));
+        requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID,
+                addFileArguments().argument(WellKnownPatchParameters.BRANCH, customBranch), DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         // stopping without the custom branch looks for the default patch branch, hence nothing is found
         ProjectOperationProgress<PatchStopResult> stopProgress =
-                requireDone(patchService.stopPatch(project, MultipurposeTestPatch.ID, emptyMultipurposeArguments()));
+                requireDone(listener -> patchService.stopPatch(project, MultipurposeTestPatch.ID, emptyMultipurposeArguments(), listener), PatchStopResult.class);
 
         requireDetail(stopProgress, PatchStopResult.NoopResultDetail.class);
         // the pull request and the custom branch remain untouched
-        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project).block()).hasSize(1);
+        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project)).hasSize(1);
         assertThat(remoteBranchExists(customBranch)).isTrue();
     }
 
@@ -486,7 +521,7 @@ public class PatchServiceIntegrationTest {
 
         // apply patch (which does nothing)
         ProjectOperationProgress<PatchExecutionResult> applyProgress =
-                requireDone(patchService.applyPatch(project, NoOpTestPatch.ID, List.of(), DIFF_CONTEXT_SIZE));
+                requireDone(listener -> patchService.applyPatch(project, NoOpTestPatch.ID, List.of(), DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
 
         var detail = requireDetail(applyProgress, PatchExecutionResult.NoopResultDetail.class);
         assertThat(detail.getName()).isEqualTo("No-Op");
@@ -587,7 +622,9 @@ public class PatchServiceIntegrationTest {
                         .remoteRepository(remoteRepository1)
                         .build()));
 
-        requireDone(workspaceService.discoverProjects(workspace));
+        // fails with an exception if the discovery fails
+        workspaceService.discoverProjects(workspace, _ -> {
+        });
 
         // determine project
         List<Project> projects = projectService.findAllByWorkspaceId(workspace.getId());
@@ -595,7 +632,7 @@ public class PatchServiceIntegrationTest {
         Project project = projects.getFirst();
 
         // attach project
-        requireDone(workingCopyService.attachProject(project));
+        requireDone(listener -> workingCopyService.attachProject(project, listener), Void.class);
         return project;
     }
 

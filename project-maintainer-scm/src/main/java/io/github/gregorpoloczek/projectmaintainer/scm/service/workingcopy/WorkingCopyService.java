@@ -1,8 +1,9 @@
 package io.github.gregorpoloczek.projectmaintainer.scm.service.workingcopy;
 
-import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress.State;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationFailedException;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgressListener;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ProjectCreatedEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ProjectDeletedEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
@@ -38,7 +39,6 @@ import org.eclipse.jgit.revwalk.RevCommit;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
-import reactor.core.publisher.Flux;
 
 @Slf4j
 @Service
@@ -51,44 +51,113 @@ public class WorkingCopyService {
     ProjectService projectService;
     WorkingCopyRepository workingCopyRepository;
 
-    public Flux<ProjectOperationProgress<Void>> attachProject(@NonNull ProjectRelatable projectRelatable) {
+    /**
+     * Attaches the given project by cloning its repository into a new working copy.
+     * <p>
+     * Blocks until the project is attached. The progress of cloning is forwarded to the given listener, while the
+     * outcome ({@code DONE} or {@code FAILED}) is reported once for attaching as a whole.
+     *
+     * @param projectRelatable the project to attach
+     * @param progressListener receives the progress of attaching
+     * @return the new working copy
+     */
+    public WorkingCopy attachProject(@NonNull ProjectRelatable projectRelatable,
+                                     @NonNull ProjectOperationProgressListener<Void> progressListener) {
+        try {
+            final WorkingCopy result = attachProjectInternal(projectRelatable, progressListener);
+            progressListener.onProgress(ProjectOperationProgress.<Void>builder()
+                    .fqpn(projectRelatable.getFQPN())
+                    .state(State.DONE)
+                    .progressCurrent(1)
+                    .progressTotal(1)
+                    .build());
+            return result;
+        } catch (Exception e) {
+            // every kind of failure is reported exactly once
+            ProjectOperationProgress<Void> progress = ProjectOperationProgress.<Void>builder()
+                    .fqpn(projectRelatable.getFQPN())
+                    .throwable(e)
+                    .state(State.FAILED)
+                    .build();
+            progressListener.onProgress(progress);
+            throw new ProjectOperationFailedException(progress, e);
+        }
+    }
+
+    private WorkingCopy attachProjectInternal(@org.jspecify.annotations.NonNull ProjectRelatable projectRelatable, @org.jspecify.annotations.NonNull ProjectOperationProgressListener<Void> progressListener) {
+        final WorkingCopy result;
         final Project project = this.projectService.require(projectRelatable);
         final WorkingCopy workingCopy =
                 this.createNew(project.getMetaData().getFQPN(), project.getURI());
-        final Flux<ProjectOperationProgress<CloneResult>> clone = this.gitService.clone(workingCopy);
 
-        return clone.doOnNext(p -> {
-                    if (p.getState() == OperationProgress.State.DONE) {
-                        CloneResult result = p.getResult().orElseThrow();
-                        this.save(
-                                workingCopy.getFQPN(),
-                                workingCopy.getURI(),
-                                workingCopy.getDirectory(),
-                                result.getCurrentBranch(),
-                                result.getLatestCommit().orElse(null)
-                        );
-                    }
-                })
-                .map(this::toProgressWithoutResult);
-
+        final CloneResult cloneResult = this.gitService.clone(workingCopy, p -> {
+            // the outcome of cloning is not the outcome of attaching, hence only intermediate progress is forwarded
+            if (!p.getState().isTerminated()) {
+                progressListener.onProgress(this.toProgressWithoutResult(p));
+            }
+        });
+        result = this.save(
+                workingCopy.getFQPN(),
+                workingCopy.getURI(),
+                workingCopy.getDirectory(),
+                cloneResult.getCurrentBranch(),
+                cloneResult.getLatestCommit().orElse(null)
+        );
+        return result;
     }
 
-    public Flux<ProjectOperationProgress<Void>> pullProject(@NonNull ProjectRelatable projectRelatable) {
-        final WorkingCopy workingCopy = this.require(projectRelatable);
-        final Flux<ProjectOperationProgress<PullResult>> pull = this.gitService.pull(workingCopy);
+    /**
+     * Pulls the latest changes into the working copy of the given project.
+     * <p>
+     * Blocks until pulling is finished. The progress of pulling is forwarded to the given listener, while the
+     * outcome ({@code DONE} or {@code FAILED}) is reported once for the operation as a whole.
+     *
+     * @param projectRelatable the project to pull
+     * @param progressListener receives the progress of pulling
+     * @return the updated working copy
+     */
+    public WorkingCopy pullProject(@NonNull ProjectRelatable projectRelatable,
+                                   @NonNull ProjectOperationProgressListener<Void> progressListener) {
+        try {
 
-        return pull.doOnNext(p -> {
-            if (p.getState() == OperationProgress.State.DONE) {
-                PullResult result = p.getResult().orElseThrow();
-                this.save(
-                        workingCopy.getFQPN(),
-                        workingCopy.getURI(),
-                        workingCopy.getDirectory(),
-                        workingCopy.getCurrentBranch(),
-                        result.getLatestCommit().orElse(null)
-                );
+            WorkingCopy workingCopy = pullProjectInternal(projectRelatable, progressListener);
+            progressListener.onProgress(ProjectOperationProgress.<Void>builder()
+                    .fqpn(projectRelatable.getFQPN())
+                    .state(State.DONE)
+                    .progressCurrent(1)
+                    .progressTotal(1)
+                    .build());
+            return workingCopy;
+        } catch (Exception e) {
+            // every kind of failure is reported exactly once
+            ProjectOperationProgress<Void> progress = ProjectOperationProgress.<Void>builder()
+                    .fqpn(projectRelatable.getFQPN())
+                    .throwable(e)
+                    .state(State.FAILED)
+                    .build();
+            progressListener.onProgress(progress);
+            throw new ProjectOperationFailedException(progress, e);
+        }
+    }
+
+    private WorkingCopy pullProjectInternal(@org.jspecify.annotations.NonNull ProjectRelatable projectRelatable, @org.jspecify.annotations.NonNull ProjectOperationProgressListener<Void> progressListener) {
+        final WorkingCopy workingCopy = this.require(projectRelatable);
+
+        final PullResult pullResult = this.gitService.pull(workingCopy, p -> {
+            // the outcome of pulling is reported once the working copy has been updated, hence only intermediate
+            // progress is forwarded
+            if (!p.getState().isTerminated()) {
+                progressListener.onProgress(this.toProgressWithoutResult(p));
             }
-        }).map(this::toProgressWithoutResult);
+        });
+        final WorkingCopy result = this.save(
+                workingCopy.getFQPN(),
+                workingCopy.getURI(),
+                workingCopy.getDirectory(),
+                workingCopy.getCurrentBranch(),
+                pullResult.getLatestCommit().orElse(null)
+        );
+        return result;
     }
 
     private ProjectOperationProgress<Void> toProgressWithoutResult(ProjectOperationProgress<?> p) {
@@ -102,39 +171,51 @@ public class WorkingCopyService {
                 .build();
     }
 
-    public Flux<ProjectOperationProgress<Void>> detachProject(@NonNull final ProjectRelatable projectRelatable) {
-        final Project project = this.projectService.require(projectRelatable);
-        return Flux.create(sink -> {
-            sink.next(ProjectOperationProgress.<Void>builder()
-                    .fqpn(project.getFQPN())
-                    .message("Removing working copy")
-                    .state(State.SCHEDULED)
-                    .build());
-            project.withWriteLock(() -> {
-                try {
-                    this.remove(projectRelatable.getFQPN());
-                    sink.next(ProjectOperationProgress.<Void>builder()
-                            .fqpn(project.getFQPN())
-                            .message("Working copy removed")
-                            .state(OperationProgress.State.DONE)
-                            .progressCurrent(1)
-                            .progressTotal(1)
-                            .result(null)
-                            .build());
+    /**
+     * Detaches the given project by removing its working copy.
+     * <p>
+     * Blocks until the working copy has been removed. The outcome ({@code DONE} or {@code FAILED}) is reported once
+     * for the operation as a whole.
+     *
+     * @param projectRelatable the project to detach
+     * @param progressListener receives the progress of detaching
+     */
+    public void detachProject(@NonNull final ProjectRelatable projectRelatable,
+                              @NonNull final ProjectOperationProgressListener<Void> progressListener) {
+        progressListener.onProgress(ProjectOperationProgress.<Void>builder()
+                .fqpn(projectRelatable.getFQPN())
+                .message("Removing working copy")
+                .state(State.SCHEDULED)
+                .build());
 
-                    eventPublisher.publishEvent(new ProjectDetachedEvent(project));
-                    sink.complete();
-                } catch (Exception e) {
-                    sink.next(ProjectOperationProgress.<Void>builder()
-                            .fqpn(project.getFQPN())
-                            .throwable(e)
-                            .state(OperationProgress.State.FAILED)
-                            .build());
-                    sink.error(e);
-                }
+        try {
+            final Project project = this.projectService.require(projectRelatable);
+            project.withWriteLock(() -> {
+                this.remove(projectRelatable.getFQPN());
                 return null;
             });
-        });
+            try {
+                progressListener.onProgress(ProjectOperationProgress.<Void>builder()
+                        .fqpn(projectRelatable.getFQPN())
+                        .message("Working copy removed")
+                        .state(State.DONE)
+                        .progressCurrent(1)
+                        .progressTotal(1)
+                        .build());
+            } finally {
+                eventPublisher.publishEvent(new ProjectDetachedEvent(project));
+            }
+        } catch (Exception e) {
+            // every kind of failure is reported exactly once
+            ProjectOperationProgress<Void> progress = ProjectOperationProgress.<Void>builder()
+                    .fqpn(projectRelatable.getFQPN())
+                    .throwable(e)
+                    .state(State.FAILED)
+                    .build();
+            progressListener.onProgress(progress);
+            throw new ProjectOperationFailedException(progress, e);
+        }
+
     }
 
 

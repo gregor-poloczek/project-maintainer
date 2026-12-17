@@ -1,5 +1,6 @@
 package io.github.gregorpoloczek.projectmaintainer.patching.service.patch.execution;
 
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.Interruptable;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
 import io.github.gregorpoloczek.projectmaintainer.patching.spi.patch.common.Patch;
@@ -9,14 +10,17 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import lombok.experimental.Delegate;
 import lombok.experimental.FieldDefaults;
 
 @RequiredArgsConstructor
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 @Builder
 @Getter
-class PatchStopContext implements PatchOperationContext, ProjectRelatable {
-
+class PatchStopContext implements PatchOperationContext, ProjectRelatable, Interruptable {
+    @NonNull
+    @Delegate
+    Interruptable interruptable;
     @NonNull
     WorkingCopy workingCopy;
     @NonNull

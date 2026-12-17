@@ -38,6 +38,7 @@ import lombok.NonNull;
 import lombok.experimental.UtilityClass;
 import lombok.extern.slf4j.Slf4j;
 import org.vaadin.addons.gl0b3.materialicons.MaterialIcons;
+import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.ArrayList;
@@ -210,8 +211,10 @@ public class WorkspaceView extends VerticalLayout implements BeforeEnterObserver
     }
 
     private void discoverProjects() {
-        this.workspaceService
-                .discoverProjects(this.workspaceService.requireWorkspace(this.workspaceId))
+        Workspace workspace = this.workspaceService.requireWorkspace(this.workspaceId);
+        // the discovery is blocking, hence it is run in the background
+        Mono.fromRunnable(() -> this.workspaceService.discoverProjects(workspace,
+                        progress -> VaadinUtils.access(this, progress, (c, op) -> this.progressBar.update(op))))
                 .doOnSubscribe(s -> {
                     VaadinUtils.access(this, null, (p, c) -> {
                         toggleButtons(false);
@@ -224,14 +227,11 @@ public class WorkspaceView extends VerticalLayout implements BeforeEnterObserver
                         progressBar.stop();
                     });
                 })
-                .doOnNext(p -> VaadinUtils.access(this, p, (c, op) -> {
-                    this.progressBar.update(op);
-                }))
                 .doOnError(e -> VaadinUtils.access(this, e, (c, t) -> {
                     VaadinUtils.Notifications.showError("Workspace project discovery failed. See server logs.");
                     log.error(t.getMessage(), t);
                 }))
-                .doOnComplete(() -> {
+                .doOnSuccess(_ -> {
                     VaadinUtils.access(this, null, (c, t) -> {
                         VaadinUtils.Notifications.showSuccess("Workspace project discovery completed.");
                         this.loadProjects();

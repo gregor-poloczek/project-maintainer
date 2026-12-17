@@ -1,8 +1,10 @@
 package io.github.gregorpoloczek.projectmaintainer.patching.service.patch.execution;
 
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress.State;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationFailedException;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress.ProjectOperationProgressBuilder;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgressListener;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.ProjectDiscovery.PullRequestCreation;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.PullRequest;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
@@ -53,9 +55,6 @@ import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.treewalk.FileTreeIterator;
 import org.eclipse.jgit.treewalk.WorkingTreeIterator;
 import org.springframework.stereotype.Service;
-import reactor.core.Disposable;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
 
 @Service
 @RequiredArgsConstructor
@@ -75,32 +74,37 @@ public class PatchService {
                 .toList();
     }
 
-    public Flux<ProjectOperationProgress<PatchExecutionResult>> applyPatch(
-            ProjectRelatable projectRelatable,
-            String patchId,
-            Iterable<PatchParameterArgument<?>> inputArguments,
-            int diffContextSize) {
-        Patch patch = this.requirePatch(patchId);
-
-        Collection<PatchParameterArgument<?>> actualArguments =
-                StreamSupport.stream(inputArguments.spliterator(), false).toList();
-
-
-        this.validateParameters(patch, actualArguments);
-        return this.usePatch(projectRelatable, patch, actualArguments, diffContextSize, false);
+    /**
+     * Applies the given patch to the project: the changes are committed to a new remote branch, and a pull request is
+     * created for it.
+     * <p>
+     * Blocks until the patch has been applied. The outcome ({@code DONE} carrying the result, or {@code FAILED}) is
+     * reported once to the given listener.
+     *
+     * @throws ProjectOperationFailedException if applying the patch failed
+     */
+    public PatchExecutionResult applyPatch(ProjectRelatable projectRelatable,
+                                           String patchId,
+                                           Iterable<PatchParameterArgument<?>> inputArguments,
+                                           int diffContextSize,
+                                           ProjectOperationProgressListener<PatchExecutionResult> progressListener) {
+        return this.usePatch(projectRelatable, patchId, inputArguments, diffContextSize, false, progressListener);
     }
 
-    public Flux<ProjectOperationProgress<PatchExecutionResult>> previewPatch(ProjectRelatable projectRelatable,
-                                                                             String patchId,
-                                                                             Iterable<PatchParameterArgument<?>> inputArguments,
-                                                                             int diffContextSize) {
-        Patch patch = this.requirePatch(patchId);
-
-        Collection<PatchParameterArgument<?>> actualArguments =
-                StreamSupport.stream(inputArguments.spliterator(), false).toList();
-
-        this.validateParameters(patch, actualArguments);
-        return this.usePatch(projectRelatable, patch, actualArguments, diffContextSize, true);
+    /**
+     * Previews the changes the given patch would make to the project, without applying them.
+     * <p>
+     * Blocks until the preview has been generated. The outcome ({@code DONE} carrying the result, or {@code FAILED})
+     * is reported once to the given listener.
+     *
+     * @throws ProjectOperationFailedException if previewing the patch failed
+     */
+    public PatchExecutionResult previewPatch(ProjectRelatable projectRelatable,
+                                             String patchId,
+                                             Iterable<PatchParameterArgument<?>> inputArguments,
+                                             int diffContextSize,
+                                             ProjectOperationProgressListener<PatchExecutionResult> progressListener) {
+        return this.usePatch(projectRelatable, patchId, inputArguments, diffContextSize, true, progressListener);
     }
 
     private void validateParameters(Patch patch, Collection<PatchParameterArgument<?>> arguments) {
@@ -112,24 +116,32 @@ public class PatchService {
     }
 
 
-    public Flux<ProjectOperationProgress<PatchStopResult>> stopPatch(ProjectRelatable projectRelatable,
-                                                                     String id,
-                                                                     Iterable<PatchParameterArgument<?>> inputArguments) {
-        Patch patch = requirePatch(id);
-        Collection<PatchParameterArgument<?>> actualArguments =
-                StreamSupport.stream(inputArguments.spliterator(), false).toList();
-        this.validateParameters(patch, actualArguments);
+    /**
+     * Stops an ongoing patch of the project: its pull request is closed (if it is still open), and its remote branch
+     * is deleted (if it exists).
+     * <p>
+     * Blocks until the patch has been stopped. The outcome ({@code DONE} carrying the result, or {@code FAILED}) is
+     * reported once to the given listener.
+     *
+     * @throws ProjectOperationFailedException if stopping the patch failed
+     */
+    public PatchStopResult stopPatch(ProjectRelatable projectRelatable,
+                                     String id,
+                                     Iterable<PatchParameterArgument<?>> inputArguments,
+                                     ProjectOperationProgressListener<PatchStopResult> progressListener) {
+        FQPN fqpn = projectRelatable.getFQPN();
+        ProjectOperationProgressBuilder<PatchStopResult> progress =
+                ProjectOperationProgress.<PatchStopResult>builder().fqpn(fqpn);
+        try {
+            Patch patch = requirePatch(id);
+            Collection<PatchParameterArgument<?>> actualArguments =
+                    StreamSupport.stream(inputArguments.spliterator(), false).toList();
+            this.validateParameters(patch, actualArguments);
 
-        PatchParameterArgumentsImpl arguments = buildArguments(actualArguments, patch);
+            PatchParameterArgumentsImpl arguments = buildArguments(actualArguments, patch);
 
-
-        return Flux.create(sink -> {
-            FQPN fqpn = projectRelatable.getFQPN();
-            ProjectOperationProgressBuilder<PatchStopResult> progress =
-                    ProjectOperationProgress.<PatchStopResult>builder().fqpn(fqpn);
-
-            ProgressSink<PatchStopResult> progressSink = new ProgressSink<>(sink, progress);
-            sink.next(progress.state(State.SCHEDULED).build());
+            ProgressSink<PatchStopResult> progressSink = new ProgressSink<>(progressListener, progress);
+            progressListener.onProgress(progress.state(State.SCHEDULED).build());
 
             progressSink.total(2);
             progress.state(State.RUNNING);
@@ -139,6 +151,7 @@ public class PatchService {
                 return c.getBranchState().getDefaultBranch();
             });
             PatchStopContext stopContext = PatchStopContext.builder()
+                    .interruptable(progressListener)
                     .patch(patch)
                     .workingCopy(workingCopy)
                     .patchBranch(getPatchBranch(arguments, patch))
@@ -147,19 +160,27 @@ public class PatchService {
                     .defaultBranch(defaultBranch)
                     .build();
 
-            Disposable inner = declinePullRequest(stopContext)
-                    .flatMap(pullRequest -> deleteRemoteBranch(stopContext, pullRequest))
-                    .map(detail -> PatchStopResult.builder().detail(detail).build())
-                    .map(result -> progress.state(State.DONE)
-                            .progressCurrent(1)
-                            .progressTotal(1)
-                            .result(result)
-                            .message(null)
-                            .build())
-                    .subscribe(sink::next, sink::error, sink::complete);
+            Optional<PullRequest> pullRequest = this.declinePullRequest(stopContext);
+            PatchOperationResultDetail detail = this.deleteRemoteBranch(stopContext, pullRequest);
 
-            sink.onCancel(inner);
-        });
+            PatchStopResult result = PatchStopResult.builder().detail(detail).build();
+            progressListener.onProgress(progress.state(State.DONE)
+                    .progressCurrent(1)
+                    .progressTotal(1)
+                    .result(result)
+                    .message(null)
+                    .build());
+            return result;
+        } catch (Exception e) {
+            // every kind of failure is reported exactly once
+            ProjectOperationProgress<PatchStopResult> failed = ProjectOperationProgress.<PatchStopResult>builder()
+                    .fqpn(fqpn)
+                    .throwable(e)
+                    .state(State.FAILED)
+                    .build();
+            progressListener.onProgress(failed);
+            throw new ProjectOperationFailedException(failed, e);
+        }
     }
 
     private String getPatchBranch(PatchParameterArguments arguments, Patch patch) {
@@ -168,152 +189,192 @@ public class PatchService {
                 .orElseGet(() -> getDefaultPatchBranch(patch));
     }
 
-    private Mono<? extends PatchOperationResultDetail> deleteRemoteBranch(PatchStopContext stopContext,
-                                                                          Optional<PullRequest> pullRequest) {
-        return Mono.fromSupplier(() -> {
-            SortedSet<String> remoteBranches = this.gitService.execute(stopContext.getWorkingCopy(), c -> {
-                return c.getBranchState().getRemoteBranches();
-            });
-            if (remoteBranches.contains(stopContext.getPatchBranch())) {
-                log.info("Deleting branch \"{}\" from \"{}\".", stopContext.getPatchBranch(), stopContext.getFQPN());
-                RemoteBranch branch =
-                        RemoteBranch.builder()
-                                .name(stopContext.getPatchBranch())
-                                .href(getPatchRemoteBranchHref(stopContext))
-                                .build();
-                gitService.execute(stopContext.getWorkingCopy(), gitActionContext -> {
-                    // TODO where is the delete operation?
-                    // delete origin branch
-                    gitActionContext.command(Git::push)
-                            .setRemote("origin")
-                            .setRefSpecs(new RefSpec(":refs/heads/" + stopContext.getPatchBranch()))
-                            .call();
-
-                    // delete local branch by pruning
-                    gitActionContext.command(Git::fetch)
-                            .setRemoveDeletedRefs(true)
-                            .call();
-                });
-
-                return PatchStopResult.DoneResultDetail.builder()
-                        .remoteBranch(branch)
-                        .pullRequest(pullRequest.orElse(null))
-                        .build();
-            } else {
-                return PatchStopResult.NoopResultDetail.builder().build();
-            }
-        }).doOnSubscribe(x -> stopContext.publish("Deleting patch branch"));
-    }
-
-    private Mono<Optional<PullRequest>> declinePullRequest(PatchStopContext stopContext) {
-        return getRelevantPullRequest(stopContext)
-                .flatMap(pullRequest -> {
-                    if (pullRequest.isEmpty()) {
-                        log.info("No open pull request \"{}\" found \"{}\".",
-                                getDefaultPullRequestTitle(stopContext.getPatch()), stopContext.getFQPN());
-                        return Mono.just(pullRequest);
-                    } else {
-                        log.info("Closing pull request \"{}\" from \"{}\".",
-                                getDefaultPullRequestTitle(stopContext.getPatch()), stopContext.getFQPN());
-                        // TODO [Patching] add pull request to result
-                        return this.gitService.closePullRequest(stopContext, pullRequest.get())
-                                .then(Mono.just(pullRequest));
-                    }
-                })
-                .doOnSubscribe(x -> stopContext.publish("Close pull request"));
-    }
-
-    private Flux<ProjectOperationProgress<PatchExecutionResult>> usePatch(ProjectRelatable projectRelatable,
-                                                                          Patch patch,
-                                                                          Collection<PatchParameterArgument<?>> rawArguments,
-                                                                          int diffContextSize,
-                                                                          boolean previewOnly) {
-        FQPN fqpn = projectRelatable.getFQPN();
-        WorkingCopy workingCopy = this.workingCopyService.require(projectRelatable);
-
-        return Flux.<ProjectOperationProgress<PatchExecutionResult>>create(sink -> {
-                    ProjectOperationProgressBuilder<PatchExecutionResult> progress =
-                            ProjectOperationProgress.<PatchExecutionResult>builder().fqpn(fqpn);
-
-                    ProgressSink<PatchExecutionResult> progressSink = new ProgressSink<>(sink, progress);
-
-                    sink.next(progress.state(State.SCHEDULED).build());
-                    progressSink.total(previewOnly ? 4 : 6);
-                    progress.state(State.RUNNING);
-
-                    String defaultBranch = this.gitService.execute(workingCopy, c -> {
-                        return c.getBranchState().getDefaultBranch();
-                    });
-
-
-                    PatchContextImpl patchContext = new PatchContextImpl(
-                            patch.getMetaData(),
-                            projectService.require(fqpn),
-                            workingCopyService.require(fqpn), buildArguments(rawArguments, patch));
-                    patchContext.pullRequestTitle(getDefaultPullRequestTitle(patch));
-                    patchContext.pullRequestCommitMessage(getDefaultCommitMessage(patch));
-
-                    PatchExecutionContext executionContext = PatchExecutionContext.builder()
-                            .workingCopy(workingCopy)
-                            .diffContextSize(diffContextSize)
-                            .arguments(patchContext.getArguments())
-                            .progressSink(progressSink)
-                            .patch(patch)
-                            .defaultBranch(defaultBranch)
-                            .baseBranch(defaultBranch)
-                            .patchBranch(getPatchBranch(patchContext.arguments(), patch))
-                            .patchContext(patchContext)
+    private PatchOperationResultDetail deleteRemoteBranch(PatchStopContext stopContext,
+                                                          Optional<PullRequest> pullRequest) {
+        stopContext.publish("Deleting patch branch");
+        SortedSet<String> remoteBranches = this.gitService.execute(stopContext.getWorkingCopy(), c -> {
+            return c.getBranchState().getRemoteBranches();
+        });
+        if (remoteBranches.contains(stopContext.getPatchBranch())) {
+            log.info("Deleting branch \"{}\" from \"{}\".", stopContext.getPatchBranch(), stopContext.getFQPN());
+            RemoteBranch branch =
+                    RemoteBranch.builder()
+                            .name(stopContext.getPatchBranch())
+                            .href(getPatchRemoteBranchHref(stopContext))
                             .build();
+            gitService.execute(stopContext.getWorkingCopy(), gitActionContext -> {
+                // TODO where is the delete operation?
+                // delete origin branch
+                gitActionContext.command(Git::push)
+                        .setRemote("origin")
+                        .setRefSpecs(new RefSpec(":refs/heads/" + stopContext.getPatchBranch()))
+                        .call();
 
+                // delete local branch by pruning
+                gitActionContext.command(Git::fetch)
+                        .setRemoveDeletedRefs(true)
+                        .call();
+            });
 
-                    // TODO [Patching] lock working copy
+            return PatchStopResult.DoneResultDetail.builder()
+                    .remoteBranch(branch)
+                    .pullRequest(pullRequest.orElse(null))
+                    .build();
+        } else {
+            return PatchStopResult.NoopResultDetail.builder().build();
+        }
+    }
 
-                    // TODO [Patching] umbauen auf ohne "switchIfEmpty"
-                    Disposable inner = Mono.empty()
-                            .then(this.resetWorkingCopyAnyCheckoutDefaultBranch(executionContext))
-                            .then(this.checkForExistingPullRequest(executionContext))
-                            .switchIfEmpty(this.checkForExistingRemoteBranch(executionContext))
-                            .switchIfEmpty(this.previewSourceCodeChanges(executionContext))
-                            .flatMap(detail -> {
-                                if (!(detail instanceof PreviewGeneratedResultDetail)) {
-                                    return Mono.just(detail);
-                                } else if (!previewOnly) {
-                                    return this.createBranchWithChanges(executionContext, (PreviewGeneratedResultDetail) detail)
-                                            .flatMap(remoteBranch -> this.createPullRequest(executionContext, remoteBranch));
-                                } else {
-                                    log.info("Patch {} in {} is a dry run, not applying changes", patch.getMetaData().getId(), fqpn);
-                                    return Mono.just(detail);
-                                }
-                            })
-                            .doFinally(s -> {
-                                // always return working copy to default branch, and remove everything
-                                workingCopyService.resetAndCheckoutDefaultBranch(executionContext.getWorkingCopy());
-                            })
-                            .subscribe(detail -> sink.next(
-                                            progress.state(State.DONE)
-                                                    .progressCurrent(1)
-                                                    .progressTotal(1)
-                                                    .result(PatchExecutionResult.builder().detail(detail).build())
-                                                    .build()),
-                                    sink::error,
-                                    sink::complete
-                            );
-                    sink.onCancel(inner);
-                }).map(p -> {
-                    if (p.getState() == State.DONE) {
-                        String message = p.getResult()
-                                .map(PatchExecutionResult::getDetail)
-                                .map(PatchOperationResultDetail::getName)
-                                .orElse(p.getMessage());
-                        return p.toBuilder().message(message).build();
+    private Optional<PullRequest> declinePullRequest(PatchStopContext stopContext) {
+        stopContext.publish("Close pull request");
+        Optional<PullRequest> pullRequest =
+                this.selectRelevantPullRequest(gitService.findOpenPullRequests(stopContext), stopContext);
+        if (pullRequest.isEmpty()) {
+            log.info("No open pull request \"{}\" found \"{}\".",
+                    getDefaultPullRequestTitle(stopContext.getPatch()), stopContext.getFQPN());
+        } else {
+            log.info("Closing pull request \"{}\" from \"{}\".",
+                    getDefaultPullRequestTitle(stopContext.getPatch()), stopContext.getFQPN());
+            // TODO [Patching] add pull request to result
+            this.gitService.closePullRequest(stopContext, pullRequest.get());
+        }
+        return pullRequest;
+    }
+
+    private PatchExecutionResult usePatch(ProjectRelatable projectRelatable,
+                                          String patchId,
+                                          Iterable<PatchParameterArgument<?>> inputArguments,
+                                          int diffContextSize,
+                                          boolean previewOnly,
+                                          ProjectOperationProgressListener<PatchExecutionResult> progressListener) {
+        FQPN fqpn = projectRelatable.getFQPN();
+        ProjectOperationProgressBuilder<PatchExecutionResult> progress =
+                ProjectOperationProgress.<PatchExecutionResult>builder().fqpn(fqpn);
+        try {
+            Patch patch = this.requirePatch(patchId);
+            Collection<PatchParameterArgument<?>> rawArguments =
+                    StreamSupport.stream(inputArguments.spliterator(), false).toList();
+            this.validateParameters(patch, rawArguments);
+
+            WorkingCopy workingCopy = this.workingCopyService.require(projectRelatable);
+
+            ProgressSink<PatchExecutionResult> progressSink = new ProgressSink<>(progressListener, progress);
+            progressListener.onProgress(progress.state(State.SCHEDULED).build());
+            progressSink.total(previewOnly ? 4 : 6);
+            progress.state(State.RUNNING);
+
+            String defaultBranch = this.gitService.execute(workingCopy, c -> {
+                return c.getBranchState().getDefaultBranch();
+            });
+
+            PatchContextImpl patchContext = new PatchContextImpl(
+                    patch.getMetaData(),
+                    projectService.require(fqpn),
+                    workingCopyService.require(fqpn), buildArguments(rawArguments, patch));
+            patchContext.pullRequestTitle(getDefaultPullRequestTitle(patch));
+            patchContext.pullRequestCommitMessage(getDefaultCommitMessage(patch));
+
+            PatchExecutionContext executionContext = PatchExecutionContext.builder()
+                    .interruptable(progressListener)
+                    .workingCopy(workingCopy)
+                    .diffContextSize(diffContextSize)
+                    .arguments(patchContext.getArguments())
+                    .progressSink(progressSink)
+                    .patch(patch)
+                    .defaultBranch(defaultBranch)
+                    .baseBranch(defaultBranch)
+                    .patchBranch(getPatchBranch(patchContext.arguments(), patch))
+                    .patchContext(patchContext)
+                    .build();
+
+            PatchOperationResultDetail detail;
+            try {
+                this.resetWorkingCopyAndCheckoutDefaultBranch(executionContext);
+
+                // an open pull request or an existing remote branch block the patch, otherwise the changes are evaluated
+                detail = checkPreconditionsAndPreview(executionContext);
+
+                if (detail instanceof PreviewGeneratedResultDetail preview) {
+                    // a preview of the changes was actually generated
+                    if (previewOnly) {
+                        log.info("Patch {} in {} is a dry run, not applying changes", patch.getMetaData().getId(), fqpn);
+                    } else {
+                        RemoteBranch remoteBranch = this.createBranchWithChanges(executionContext, preview);
+                        detail = this.createPullRequest(executionContext, remoteBranch);
                     }
-                    return p;
-                })
-                .onErrorResume(t -> Flux.just(ProjectOperationProgress.<PatchExecutionResult>builder()
-                        .fqpn(projectRelatable.getFQPN())
-                        .state(State.FAILED)
-                        .throwable(t)
-                        .build()).concatWith(Mono.error(t)));
+                }
+            } finally {
+                // always return working copy to default branch, and remove everything
+                workingCopyService.resetAndCheckoutDefaultBranch(executionContext.getWorkingCopy());
+            }
+
+            PatchExecutionResult result = PatchExecutionResult.builder().detail(detail).build();
+            progressListener.onProgress(progress.state(State.DONE)
+                    .progressCurrent(1)
+                    .progressTotal(1)
+                    .message(detail.getName())
+                    .result(result)
+                    .build());
+            return result;
+        } catch (Exception e) {
+            // every kind of failure is reported exactly once
+            ProjectOperationProgress<PatchExecutionResult> failed = ProjectOperationProgress.<PatchExecutionResult>builder()
+                    .fqpn(fqpn)
+                    .throwable(e)
+                    .state(State.FAILED)
+                    .build();
+            progressListener.onProgress(failed);
+            throw new ProjectOperationFailedException(failed, e);
+        }
+    }
+
+    private PatchOperationResultDetail checkPreconditionsAndPreview(PatchExecutionContext executionContext) {
+        WorkingCopy workingCopy = executionContext.getWorkingCopy();
+        String patchBranch = executionContext.getPatchBranch();
+        RemoteBranch remoteBranch = RemoteBranch.builder()
+                .name(patchBranch)
+                .href(getPatchRemoteBranchHref(executionContext))
+                .build();
+
+        // an open pull request blocks the patch
+        executionContext.publish("Checking for existing PRs");
+        PullRequest openPullRequest = this.selectRelevantPullRequest(
+                gitService.findOpenPullRequests(executionContext), executionContext).orElse(null);
+        if (openPullRequest != null) {
+            return PatchExecutionResult.PullRequestStillOpenResultDetail.builder()
+                    .pullRequest(openPullRequest)
+                    .remoteBranch(remoteBranch)
+                    .build();
+        }
+
+        // an existing remote branch blocks the patch as well
+        executionContext.publish("Checking for remote branches");
+        SortedSet<String> remoteBranches = this.gitService.execute(workingCopy, c -> {
+            return c.getBranchState().getRemoteBranches();
+        });
+        if (remoteBranches.contains(patchBranch)) {
+            log.info("Detected existing remote branch \"{}\", cannot patch \"{}\".", patchBranch, executionContext.getFQPN());
+            return PatchExecutionResult.RemoteBranchExistsResultDetail.builder()
+                    .remoteBranch(remoteBranch)
+                    .build();
+        }
+        log.info("No existing remote branch \"{}\" found in \"{}\".", patchBranch, executionContext.getFQPN());
+
+        // otherwise, the patch is executed on the latest state of the base branch, and its changes are evaluated
+        executionContext.publish("Evaluating changes");
+        gitService.execute(workingCopy, gitActionContext -> {
+            gitActionContext.command(Git::checkout).setName(executionContext.getBaseBranch()).call();
+            gitActionContext.command(Git::pull).call();
+        });
+        executionContext.getPatch().execute(executionContext.getPatchContext());
+
+        String unifiedDiff = this.toUnifiedDiff(executionContext);
+        if (unifiedDiff.isEmpty()) {
+            return PatchExecutionResult.NoopResultDetail.builder().build();
+        }
+        return PatchExecutionResult.PreviewGeneratedResultDetail.builder()
+                .unifiedDiff(new UnifiedDiff(unifiedDiff))
+                .build();
     }
 
     private static PatchParameterArgumentsImpl buildArguments(Collection<PatchParameterArgument<?>> arguments, Patch patch) {
@@ -326,23 +387,21 @@ public class PatchService {
     }
 
 
-    private Mono<? extends PatchOperationResultDetail> createPullRequest(PatchExecutionContext executionContext,
-                                                                         RemoteBranch remoteBranch) {
+    private PatchOperationResultDetail createPullRequest(PatchExecutionContext executionContext,
+                                                         RemoteBranch remoteBranch) {
+        executionContext.publish("Creating pull request");
         // TODO [Patching] title needs to be limited in size
         PullRequestCreation pullRequestCreation = PullRequestCreation.builder()
                 .title(executionContext.getPatchContext().getPullRequestTitle())
                 .sourceBranchName(executionContext.getPatchBranch())
                 .targetBranchName(executionContext.getDefaultBranch())
                 .build();
-        return gitService
-                .createPullRequest(executionContext.getWorkingCopy(), pullRequestCreation)
-                .map(pR ->
-                        PatchExecutionResult.AppliedResultDetail.builder()
-                                .remoteBranch(remoteBranch)
-                                .commitMessage(executionContext.getPatchContext().getPullRequestCommitMessage())
-                                .pullRequest(pR)
-                                .build())
-                .doOnSubscribe(x -> executionContext.publish("Creating pull request"));
+        PullRequest pullRequest = gitService.createPullRequest(executionContext.getWorkingCopy(), pullRequestCreation);
+        return PatchExecutionResult.AppliedResultDetail.builder()
+                .remoteBranch(remoteBranch)
+                .commitMessage(executionContext.getPatchContext().getPullRequestCommitMessage())
+                .pullRequest(pullRequest)
+                .build();
     }
 
     private String getDefaultPullRequestTitle(Patch patch) {
@@ -350,97 +409,69 @@ public class PatchService {
         return patch.getMetaData().getDescription();
     }
 
-    private Mono<RemoteBranch> createBranchWithChanges(
+    private RemoteBranch createBranchWithChanges(
             PatchExecutionContext executionContext,
             PreviewGeneratedResultDetail detail
     ) {
-        return Mono.fromSupplier(() -> {
+        executionContext.publish("Applying changes");
 
-            gitService.execute(executionContext.getWorkingCopy(), gitActionContext -> {
-                BranchState branchState = gitActionContext.getBranchState();
-                gitActionContext.command(Git::checkout)
-                        .setName(branchState.getDefaultBranch()).call();
+        gitService.execute(executionContext.getWorkingCopy(), gitActionContext -> {
+            BranchState branchState = gitActionContext.getBranchState();
+            gitActionContext.command(Git::checkout)
+                    .setName(branchState.getDefaultBranch()).call();
 
-                try {
-                    // delete previously created local branch (in case it was retained)
-                    if (branchState.getLocalBranches().contains(executionContext.getPatchBranch())) {
-                        log.warn("Detected obsolete local branch {} in {}, deleting it.",
-                                executionContext.getPatchBranch(),
-                                executionContext.getFQPN());
-                        // delete local branch
-                        gitActionContext.command(Git::branchDelete)
-                                .setForce(true)
-                                .setBranchNames(executionContext.getPatchBranch())
-                                .call();
-                    }
-
-                    // create local branch
-                    gitActionContext
-                            .command(Git::checkout)
-                            .setCreateBranch(true)
-                            .setName(executionContext.getPatchBranch()).call();
-
-                    // push branch to remote
-                    gitActionContext.command(Git::push)
-                            .setRemote("origin")
-                            .add(executionContext.getPatchBranch())
+            try {
+                // delete previously created local branch (in case it was retained)
+                if (branchState.getLocalBranches().contains(executionContext.getPatchBranch())) {
+                    log.warn("Detected obsolete local branch {} in {}, deleting it.",
+                            executionContext.getPatchBranch(),
+                            executionContext.getFQPN());
+                    // delete local branch
+                    gitActionContext.command(Git::branchDelete)
+                            .setForce(true)
+                            .setBranchNames(executionContext.getPatchBranch())
                             .call();
-
-                    // TODO [Patching] proper testing with sub modules
-                    // stage changes
-                    gitActionContext.command(Git::add).addFilepattern(".").call();
-
-                    // commit changes
-                    gitActionContext.command(Git::commit).setMessage(
-                            executionContext.getPatchContext().getPullRequestCommitMessage()).call();
-
-                    // push changes
-                    gitActionContext.command(Git::push).call();
-
-                    gitActionContext.command(Git::checkout).setName(branchState.getDefaultBranch()).call();
-                    gitActionContext.command(Git::branchDelete).setBranchNames(executionContext.getPatchBranch()).setForce(true).call();
-                } finally {
-                    workingCopyService.resetAndCheckoutDefaultBranch(executionContext.getWorkingCopy());
                 }
-            });
-            return RemoteBranch.builder()
-                    .name(executionContext.getPatchBranch())
-                    .href(getPatchRemoteBranchHref(executionContext))
-                    .build();
-        }).doOnSubscribe(x -> executionContext.publish("Applying changes"));
+
+                // create local branch
+                gitActionContext
+                        .command(Git::checkout)
+                        .setCreateBranch(true)
+                        .setName(executionContext.getPatchBranch()).call();
+
+                // push branch to remote
+                gitActionContext.command(Git::push)
+                        .setRemote("origin")
+                        .add(executionContext.getPatchBranch())
+                        .call();
+
+                // TODO [Patching] proper testing with sub modules
+                // stage changes
+                gitActionContext.command(Git::add).addFilepattern(".").call();
+
+                // commit changes
+                gitActionContext.command(Git::commit).setMessage(
+                        executionContext.getPatchContext().getPullRequestCommitMessage()).call();
+
+                // push changes
+                gitActionContext.command(Git::push).call();
+
+                gitActionContext.command(Git::checkout).setName(branchState.getDefaultBranch()).call();
+                gitActionContext.command(Git::branchDelete).setBranchNames(executionContext.getPatchBranch()).setForce(true).call();
+            } finally {
+                workingCopyService.resetAndCheckoutDefaultBranch(executionContext.getWorkingCopy());
+            }
+        });
+        return RemoteBranch.builder()
+                .name(executionContext.getPatchBranch())
+                .href(getPatchRemoteBranchHref(executionContext))
+                .build();
     }
 
     private String getDefaultCommitMessage(Patch patch) {
         PatchMetaData metaData = patch.getMetaData();
 
         return "Applying patch \"%s\": %s".formatted(metaData.getId(), metaData.getDescription());
-    }
-
-    private Mono<? extends PatchOperationResultDetail> checkForExistingRemoteBranch(
-            PatchExecutionContext executionContext) {
-        // deferred, so that the check only runs when it is actually reached (and not already while assembling)
-        return Mono.<PatchOperationResultDetail>defer(() -> {
-            SortedSet<String> remoteBranches = this.gitService.execute(
-                    executionContext.getWorkingCopy(), c -> {
-                        return c.getBranchState().getRemoteBranches();
-                    });
-            if (!remoteBranches.contains(executionContext.getPatchBranch())) {
-                log.info("No existing remote branch \"{}\" found in \"{}\".",
-                        executionContext.getPatchBranch(),
-                        executionContext.getFQPN());
-                return Mono.empty();
-            }
-
-            log.info("Detected existing remote branch \"{}\", cannot patch \"{}\".",
-                    executionContext.getPatchBranch(),
-                    executionContext.getFQPN());
-            return Mono.just(PatchExecutionResult.RemoteBranchExistsResultDetail.builder()
-                    .remoteBranch(RemoteBranch.builder()
-                            .name(executionContext.getPatchBranch())
-                            .href(getPatchRemoteBranchHref(executionContext))
-                            .build())
-                    .build());
-        }).doOnSubscribe(x -> executionContext.publish("Checking for remote branches"));
     }
 
     private String getPatchRemoteBranchHref(PatchOperationContext executionContext) {
@@ -453,73 +484,22 @@ public class PatchService {
     }
 
 
-    private Mono<? extends PatchOperationResultDetail> previewSourceCodeChanges(PatchExecutionContext executionContext) {
-
-        return Mono.fromSupplier(() -> {
-                    Patch patch = executionContext.getPatch();
-
-                    WorkingCopy workingCopy = executionContext.getWorkingCopy();
-
-                    // switch to target branch
-                    gitService.execute(workingCopy, gitActionContext -> {
-                        gitActionContext.command(Git::checkout).setName(executionContext.getBaseBranch()).call();
-                        gitActionContext.command(Git::pull).call();
-                    });
-
-                    // execute patch
-                    patch.execute(executionContext.getPatchContext());
-                    String unifiedDiff = this.toUnifiedDiff(executionContext);
-
-                    if (unifiedDiff.isEmpty()) {
-                        return PatchExecutionResult.NoopResultDetail.builder().build();
-                    } else {
-                        return PatchExecutionResult.PreviewGeneratedResultDetail.builder()
-                                .unifiedDiff(new UnifiedDiff(unifiedDiff)).build();
-                    }
-                })
-                .doOnSubscribe(x -> executionContext.publish("Evaluating changes"));
+    /**
+     * Selects the pull request of the patch, i.e. the one from the patch branch into the base branch.
+     */
+    private Optional<PullRequest> selectRelevantPullRequest(List<PullRequest> pullRequests, PatchOperationContext context) {
+        for (PullRequest pR : pullRequests) {
+            log.info("{}: {} -> {}", pR.getTitle(), pR.getSourceBranchName(), pR.getTargetBranchName());
+        }
+        return pullRequests.stream()
+                .filter(pR -> pR.getTargetBranchName().equals(context.getBaseBranch())
+                        && pR.getSourceBranchName().equals(context.getPatchBranch()))
+                .findAny();
     }
 
-    private Mono<PatchOperationResultDetail> checkForExistingPullRequest(PatchExecutionContext context) {
-        return getRelevantPullRequest(context)
-                .doOnSubscribe(s -> context.publish("Checking for existing PRs"))
-                .flatMap(pullRequest ->
-                        pullRequest
-                                .map(request ->
-                                        Mono.just(PatchExecutionResult.PullRequestStillOpenResultDetail.builder()
-                                                .pullRequest(request)
-                                                .remoteBranch(RemoteBranch.builder()
-                                                        .name(context.getPatchBranch())
-                                                        .href(this.getPatchRemoteBranchHref(context))
-                                                        .build())
-                                                .build()))
-                                .orElseGet(Mono::empty)
-                );
-    }
-
-    private Mono<Optional<PullRequest>> getRelevantPullRequest(PatchOperationContext context) {
-        return gitService.getOpenPullRequests(context)
-                .doOnNext(pullRequests -> {
-                    for (PullRequest pR : pullRequests) {
-                        log.info("{}: {} -> {}", pR.getTitle(), pR.getSourceBranchName(),
-                                pR.getTargetBranchName());
-                    }
-                })
-                .map(pullRequests -> {
-                    // try to find matching pull request
-                    return pullRequests.stream()
-                            .filter(pR -> pR.getTargetBranchName().equals(context.getBaseBranch())
-                                    && pR.getSourceBranchName().equals(context.getPatchBranch()))
-                            .findAny();
-                });
-    }
-
-    private Mono<Void> resetWorkingCopyAnyCheckoutDefaultBranch(PatchExecutionContext executionContext) {
-        return Mono.fromRunnable(() -> {
-            executionContext.publish("Resetting working copy");
-
-            workingCopyService.resetAndCheckoutDefaultBranch(executionContext.getWorkingCopy());
-        });
+    private void resetWorkingCopyAndCheckoutDefaultBranch(PatchExecutionContext executionContext) {
+        executionContext.publish("Resetting working copy");
+        workingCopyService.resetAndCheckoutDefaultBranch(executionContext.getWorkingCopy());
     }
 
 

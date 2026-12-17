@@ -55,6 +55,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
+import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 @Route(value = "/workspace/:workspaceId/reports/:reportId", layout = MainLayout.class)
@@ -134,10 +135,9 @@ public class ReportView extends VerticalLayout implements BeforeEnterObserver {
         progressBar.setVisible(true);
 
         // TODO [Reporting] error handling
-        this.currentOperation.update(projectReportGeneratorService.generateProjectReport(this.workspaceId, reportId)
-                .subscribeOn(Schedulers.parallel())
-                .doFinally(s -> VaadinUtils.access(progressBar, p -> p.setVisible(false)))
-                .subscribe(progress ->
+        // the report generation is blocking, hence it is run in the background
+        this.currentOperation.update(Mono.fromRunnable(() -> projectReportGeneratorService.generateProjectReport(
+                        this.workspaceId, reportId, progress ->
                         ui.access(() -> {
                             this.progressBar.setValue(progress.getProgressRelative());
                             if (progress.getState() == OperationProgress.State.SCHEDULED) {
@@ -153,8 +153,10 @@ public class ReportView extends VerticalLayout implements BeforeEnterObserver {
                             if (progress.getState() == OperationProgress.State.DONE) {
                                 applyReport(progress.getResult().orElseThrow());
                             }
-                        })
-                ));
+                        })))
+                .subscribeOn(Schedulers.boundedElastic())
+                .doFinally(s -> VaadinUtils.access(progressBar, p -> p.setVisible(false)))
+                .subscribe());
     }
 
     private void applyReportDefinition(ProjectReportDefinition definition) {

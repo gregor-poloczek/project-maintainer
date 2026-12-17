@@ -3,6 +3,7 @@ package io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service
 import io.github.gregorpoloczek.projectmaintainer.core.common.properties.ApplicationProperties;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.GenericOperationProgress;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgressListener;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.DiscoveredProject;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.ProjectDiscoveryResult;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.ProjectDiscoveryService;
@@ -31,7 +32,6 @@ import org.springframework.boot.context.event.ApplicationStartedEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
-import reactor.core.publisher.Flux;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -265,13 +265,22 @@ public class WorkspaceService {
     }
 
 
-    public Flux<OperationProgress<?>> discoverProjects(Workspace workspace) {
-        return Flux.create(sink -> {
+    /**
+     * Discovers the projects of all connections of the given workspace: newly discovered projects are saved, projects
+     * no longer present at their connection are removed.
+     * <p>
+     * Blocks until the discovery has finished. The outcome ({@code DONE} carrying the projects, or {@code FAILED}) is
+     * reported once to the given listener.
+     *
+     * @return the projects discovered
+     */
+    public List<Project> discoverProjects(Workspace workspace,
+                                          OperationProgressListener<List<Project>, GenericOperationProgress<List<Project>>> progressListener) {
+        try {
             // TODO [Workspaces] die sync von den patches wieder verwenden
-            GenericOperationProgress.GenericOperationProgressBuilder<Object> progress =
-                    GenericOperationProgress.builder()
-                            .state(OperationProgress.State.RUNNING)
-                            .result(new Object());
+            GenericOperationProgress.GenericOperationProgressBuilder<List<Project>> progress =
+                    GenericOperationProgress.<List<Project>>builder()
+                            .state(OperationProgress.State.RUNNING);
 
             log.info("Discovering projects for workspace {} using {} connections", workspace.getId(), workspace.getProjectConnections().size());
 
@@ -281,7 +290,7 @@ public class WorkspaceService {
             List<Project> finalProjects = new ArrayList<>();
             int current = 0;
             for (ProjectConnection projectConnection : workspace.getProjectConnections()) {
-                sink.next(progress
+                progressListener.onProgress(progress
                         .message("Loading from \"%s\"".formatted(projectConnection.getType()))
                         .progressCurrent(current++).build());
 
@@ -305,7 +314,7 @@ public class WorkspaceService {
                 projectsToRemove.addAll(existing);
                 projectsToRemove.removeAll(discovered.stream().map(DiscoveredProject::getFQPN).toList());
 
-                sink.next(progress
+                progressListener.onProgress(progress
                         .message("Removing obsolete projects for connection")
                         .progressCurrent(current++).build());
 
@@ -314,7 +323,7 @@ public class WorkspaceService {
                     this.projectService.delete(fqpn);
                 }
 
-                sink.next(progress
+                progressListener.onProgress(progress
                         .message("Saving newly discovered projects")
                         .progressCurrent(current++).build());
                 for (DiscoveredProject discoveredProject : discovered) {
@@ -343,10 +352,18 @@ public class WorkspaceService {
             progress
                     .message("Finished project discovery")
                     .progressCurrent(current++)
-                    .state(OperationProgress.State.DONE);
-            sink.next(progress.build());
-            sink.complete();
-        });
+                    .state(OperationProgress.State.DONE)
+                    .result(finalProjects);
+            progressListener.onProgress(progress.build());
+            return finalProjects;
+        } catch (RuntimeException e) {
+            // every kind of failure is reported exactly once
+            progressListener.onProgress(GenericOperationProgress.<List<Project>>builder()
+                    .state(OperationProgress.State.FAILED)
+                    .throwable(e)
+                    .build());
+            throw e;
+        }
     }
 
 }
