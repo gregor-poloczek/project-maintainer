@@ -13,10 +13,13 @@ import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2NewPullRequest;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PaginatedPullRequests;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PaginatedRepositories;
+import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PaginatedTasks;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PaginatedWorkspaceAccess;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PullRequest;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PullRequestEndpoint;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2Repository;
+import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2Task;
+import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2TaskUpdate;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2WorkspaceAccess;
 import io.github.gregorpoloczek.projectmaintainer.scm.spi.bitbucket.BitbucketCloudRepositoryIdentifier;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.ProjectDiscovery;
@@ -24,6 +27,7 @@ import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -52,6 +56,13 @@ public class BitbucketCloudProjectDiscovery implements ProjectDiscovery<Bitbucke
      * Number of items requested per page for paginated calls (maximum supported by all used endpoints is 50).
      */
     private static final int PAGE_LENGTH = 50;
+
+    /**
+     * Number of tasks requested per page (maximum supported by the endpoint is 100).
+     */
+    private static final int TASK_PAGE_LENGTH = 100;
+
+    private static final String TASK_STATE_RESOLVED = "RESOLVED";
 
     ProjectService projectService;
 
@@ -181,11 +192,50 @@ public class BitbucketCloudProjectDiscovery implements ProjectDiscovery<Bitbucke
                 .destination(new V2PullRequestEndpoint().branch(new V2Branch().name(pullRequest.getTargetBranchName())))
                 .closeSourceBranch(true);
 
-        return pullRequestsApi.createPullRequest(id.getBitbucketWorkspace(), id.getBitbucketSlug(), body)
-                .map(BitbucketCloudProjectDiscovery::convert)
+        V2PullRequest created = pullRequestsApi.createPullRequest(id.getBitbucketWorkspace(), id.getBitbucketSlug(), body)
                 .blockOptional()
                 .orElseThrow(() -> new IllegalStateException("No pull request has been created for %s"
                         .formatted(projectRelatable.getFQPN())));
+
+        this.resolveAllTasks(pullRequestsApi, id, created.getId());
+
+        return convert(created);
+    }
+
+    /**
+     * Resolves all unresolved tasks of the given pull request, e.g. the default tasks Bitbucket adds to new pull
+     * requests.
+     */
+    private void resolveAllTasks(V2PullRequestsApi pullRequestsApi, BitbucketCloudRepositoryIdentifier id,
+                                 Integer pullRequestId) {
+        String workspace = id.getBitbucketWorkspace();
+        String slug = id.getBitbucketSlug();
+
+        List<V2Task> unresolvedTasks = getAllTasks(pullRequestsApi, workspace, slug, pullRequestId).stream()
+                .filter(t -> !TASK_STATE_RESOLVED.equals(t.getState()))
+                .toList();
+
+        log.info("Resolving {} tasks of pull request #{} in {}/{}", unresolvedTasks.size(), pullRequestId,
+                workspace, slug);
+        for (V2Task task : unresolvedTasks) {
+            pullRequestsApi.updatePullRequestTask(workspace, slug, pullRequestId, task.getId(),
+                            new V2TaskUpdate().state(TASK_STATE_RESOLVED))
+                    .block();
+        }
+    }
+
+    private List<V2Task> getAllTasks(V2PullRequestsApi pullRequestsApi, String workspace, String slug,
+                                     Integer pullRequestId) {
+        // the page number is not necessarily contained in the response, hence it is counted here
+        List<V2Task> tasks = new ArrayList<>();
+        int page = 1;
+        V2PaginatedTasks result;
+        do {
+            result = pullRequestsApi.listPullRequestTasks(workspace, slug, pullRequestId, page++, TASK_PAGE_LENGTH)
+                    .blockOptional().orElseThrow();
+            tasks.addAll(result.getValues());
+        } while (result.getNext() != null);
+        return tasks;
     }
 
 

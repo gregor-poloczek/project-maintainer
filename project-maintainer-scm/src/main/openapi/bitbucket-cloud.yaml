@@ -89,11 +89,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Workspace"
         - $ref: "#/components/parameters/RepoSlug"
-        - name: pull_request_id
-          in: path
-          required: true
-          schema:
-            type: integer
+        - $ref: "#/components/parameters/PullRequestId"
       responses:
         "200":
           description: The declined pull request
@@ -101,6 +97,52 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PullRequest"
+
+  /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/tasks:
+    get:
+      operationId: listPullRequestTasks
+      tags: [ V2PullRequests ]
+      parameters:
+        - $ref: "#/components/parameters/Workspace"
+        - $ref: "#/components/parameters/RepoSlug"
+        - $ref: "#/components/parameters/PullRequestId"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Pagelen"
+      responses:
+        "200":
+          description: Tasks of the pull request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedTasks"
+
+  /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/tasks/{task_id}:
+    put:
+      operationId: updatePullRequestTask
+      tags: [ V2PullRequests ]
+      parameters:
+        - $ref: "#/components/parameters/Workspace"
+        - $ref: "#/components/parameters/RepoSlug"
+        - $ref: "#/components/parameters/PullRequestId"
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TaskUpdate"
+      responses:
+        "200":
+          description: The updated task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
 
 components:
   securitySchemes:
@@ -134,6 +176,12 @@ components:
       required: true
       schema:
         type: string
+    PullRequestId:
+      name: pull_request_id
+      in: path
+      required: true
+      schema:
+        type: integer
 
   schemas:
     # --- workspaces ---
@@ -273,6 +321,37 @@ components:
       required: [ href ]
       properties:
         href:
+          type: string
+
+    # --- pull request tasks ---
+    PaginatedTasks:
+      type: object
+      required: [ values ]
+      properties:
+        page:
+          type: integer
+        next:
+          type: string
+        values:
+          type: array
+          items:
+            $ref: "#/components/schemas/Task"
+    Task:
+      type: object
+      required: [ id, state ]
+      properties:
+        id:
+          type: integer
+          format: int64
+        state:
+          description: RESOLVED or UNRESOLVED
+          type: string
+    TaskUpdate:
+      type: object
+      required: [ state ]
+      properties:
+        state:
+          description: RESOLVED or UNRESOLVED
           type: string
 
     # --- common ---
