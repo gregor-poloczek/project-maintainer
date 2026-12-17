@@ -6,7 +6,7 @@ import io.github.gregorpoloczek.projectmaintainer.patching.service.patch.executi
 
 public class PatchExecutionResultDetailView extends PatchOperationDetailView {
 
-    public PatchExecutionResultDetailView(PatchExecutionResult patchExecutionResult) {
+    public PatchExecutionResultDetailView(PatchExecutionResult patchExecutionResult, MergeHandler mergeHandler) {
         this.add(new Div(patchExecutionResult.getDetail().getDescription()));
         switch (patchExecutionResult.getDetail()) {
             case PatchExecutionResult.NoopResultDetail x -> {
@@ -18,12 +18,14 @@ public class PatchExecutionResultDetailView extends PatchOperationDetailView {
                     detail.getRemoteBranch()));
             case PatchExecutionResult.PullRequestStillOpenResultDetail detail -> {
                 this.add(this.toComponent("Remote branch", detail.getRemoteBranch()));
-                this.add(this.toComponent("Pull request", detail.getPullRequest()));
+                this.add(this.toComponent("Pull request", detail.getPullRequest(),
+                        detail.isPullRequestMergeable(), mergeHandler));
             }
             case PatchExecutionResult.AppliedResultDetail detail -> {
                 PullRequest pullRequest = detail.getPullRequest();
                 this.add(this.toComponent("Remote Branch", detail.getRemoteBranch()));
-                this.add(this.toComponent("Pull request", pullRequest));
+                this.add(this.toComponent("Pull request", pullRequest, detail.isPullRequestMergeable(),
+                        mergeHandler));
             }
             default -> this.add(new Div(patchExecutionResult.getDetail().getName() + " not implemented"));
         }

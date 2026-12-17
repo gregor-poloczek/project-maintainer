@@ -60,6 +60,10 @@ public class PatchExecutionResult implements PatchOperationResult {
         String commitMessage;
         RemoteBranch remoteBranch;
         PullRequest pullRequest;
+        /**
+         * Whether the current user may merge the pull request (as of when the patch was applied).
+         */
+        boolean pullRequestMergeable;
 
         @Override
         public Type getType() {
@@ -78,6 +82,10 @@ public class PatchExecutionResult implements PatchOperationResult {
 
         RemoteBranch remoteBranch;
         PullRequest pullRequest;
+        /**
+         * Whether the current user may merge the pull request (as of when it was found).
+         */
+        boolean pullRequestMergeable;
 
         @Override
         public Type getType() {

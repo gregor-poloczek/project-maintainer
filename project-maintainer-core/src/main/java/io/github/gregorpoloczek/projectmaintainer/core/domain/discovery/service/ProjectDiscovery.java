@@ -47,4 +47,16 @@ public interface ProjectDiscovery<T extends ProjectConnection> {
         throw new NotImplementedException("Pull request loading not implemented.");
     }
 
+    /**
+     * Returns whether the current user may merge the given pull request right now (e.g. permissions, required
+     * approvals, merge checks and conflicts allow it).
+     */
+    default boolean isPullRequestMergeable(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+        throw new NotImplementedException("Pull request mergeability check not implemented.");
+    }
+
+    default void mergePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+        throw new NotImplementedException("Pull request merging not implemented.");
+    }
+
 }

@@ -1,6 +1,7 @@
 package io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket;
 
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.PullRequest;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.PullRequestReviewState;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.facets.BelongsToProjectConnection;
@@ -9,11 +10,13 @@ import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.api.V2RepositoriesApi;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.api.V2WorkspacesApi;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2Branch;
+import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2MergeabilityCheck;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2NamedLink;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2NewPullRequest;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PaginatedPullRequests;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PaginatedRepositories;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PaginatedTasks;
+import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2Participant;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PaginatedWorkspaceAccess;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PullRequest;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.client.model.V2PullRequestEndpoint;
@@ -63,6 +66,15 @@ public class BitbucketCloudProjectDiscovery implements ProjectDiscovery<Bitbucke
     private static final int TASK_PAGE_LENGTH = 100;
 
     private static final String TASK_STATE_RESOLVED = "RESOLVED";
+
+    /**
+     * Additionally requests the participants when listing pull requests, which are needed to determine the review
+     * state, but are not contained in the list by default.
+     */
+    private static final String PULL_REQUEST_FIELDS = "+values.participants";
+
+    private static final String PARTICIPANT_STATE_APPROVED = "approved";
+    private static final String PARTICIPANT_STATE_CHANGES_REQUESTED = "changes_requested";
 
     ProjectService projectService;
 
@@ -182,6 +194,42 @@ public class BitbucketCloudProjectDiscovery implements ProjectDiscovery<Bitbucke
     }
 
     @Override
+    public boolean isPullRequestMergeable(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+        BitbucketCloudRepositoryIdentifier id = BitbucketCloudRepositoryIdentifier.of(projectRelatable);
+        V2PullRequestsApi pullRequestsApi = new V2PullRequestsApi(createApiClient(id));
+
+        List<V2MergeabilityCheck> blockingChecks = pullRequestsApi.listPullRequestMergeabilityChecks(
+                        id.getBitbucketWorkspace(), id.getBitbucketSlug(), toBitbucketId(pullRequest))
+                .blockOptional().orElseThrow()
+                .getValues().stream()
+                .filter(c -> Boolean.TRUE.equals(c.getBlocking()))
+                .toList();
+        if (!blockingChecks.isEmpty()) {
+            log.debug("Pull request #{} in {}/{} cannot be merged, blocked by {}", pullRequest.getId(),
+                    id.getBitbucketWorkspace(), id.getBitbucketSlug(),
+                    blockingChecks.stream().map(V2MergeabilityCheck::getType).toList());
+        }
+        return blockingChecks.isEmpty();
+    }
+
+    @Override
+    public void mergePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+        BitbucketCloudRepositoryIdentifier id = BitbucketCloudRepositoryIdentifier.of(projectRelatable);
+        V2PullRequestsApi pullRequestsApi = new V2PullRequestsApi(createApiClient(id));
+
+        log.info("Merging pull request #{} in {}/{}", pullRequest.getId(), id.getBitbucketWorkspace(),
+                id.getBitbucketSlug());
+        // merge strategy and closing the source branch are left to the defaults of the repository and pull request;
+        // a 202 (merge still running or queued) is accepted as well
+        pullRequestsApi.mergePullRequest(id.getBitbucketWorkspace(), id.getBitbucketSlug(), toBitbucketId(pullRequest))
+                .block();
+    }
+
+    private static Integer toBitbucketId(PullRequest pullRequest) {
+        return Integer.valueOf(pullRequest.getId().toString());
+    }
+
+    @Override
     public PullRequest createPullRequest(ProjectRelatable projectRelatable, PullRequestCreation pullRequest) {
         BitbucketCloudRepositoryIdentifier id = BitbucketCloudRepositoryIdentifier.of(projectRelatable);
         V2PullRequestsApi pullRequestsApi = new V2PullRequestsApi(createApiClient(id));
@@ -255,6 +303,8 @@ public class BitbucketCloudProjectDiscovery implements ProjectDiscovery<Bitbucke
         String targetBranchName;
         @NonNull
         String browserLink;
+        @NonNull
+        PullRequestReviewState reviewState;
     }
 
     @Override
@@ -274,9 +324,10 @@ public class BitbucketCloudProjectDiscovery implements ProjectDiscovery<Bitbucke
         String workspace = id.getBitbucketWorkspace();
         String slug = id.getBitbucketSlug();
 
-        return pullRequestsApi.listPullRequests(workspace, slug, state, 1, PAGE_LENGTH)
+        return pullRequestsApi.listPullRequests(workspace, slug, state, PULL_REQUEST_FIELDS, 1, PAGE_LENGTH)
                 .expand(page -> page.getNext() != null
-                        ? pullRequestsApi.listPullRequests(workspace, slug, state, page.getPage() + 1, PAGE_LENGTH)
+                        ? pullRequestsApi.listPullRequests(workspace, slug, state, PULL_REQUEST_FIELDS,
+                        page.getPage() + 1, PAGE_LENGTH)
                         : Mono.empty());
     }
 
@@ -287,6 +338,24 @@ public class BitbucketCloudProjectDiscovery implements ProjectDiscovery<Bitbucke
                 .targetBranchName(prr.getDestination().getBranch().getName())
                 .sourceBranchName(prr.getSource().getBranch().getName())
                 .browserLink(prr.getLinks().getHtml().getHref())
+                .reviewState(toReviewState(prr.getParticipants()))
                 .build();
+    }
+
+    /**
+     * Derives the overall review state from the reviews of all participants: requested changes outweigh approvals.
+     */
+    static PullRequestReviewState toReviewState(List<V2Participant> participants) {
+        if (participants == null) {
+            return PullRequestReviewState.PENDING;
+        }
+        if (participants.stream().anyMatch(p -> PARTICIPANT_STATE_CHANGES_REQUESTED.equals(p.getState()))) {
+            return PullRequestReviewState.CHANGES_REQUESTED;
+        }
+        if (participants.stream().anyMatch(p -> Boolean.TRUE.equals(p.getApproved())
+                || PARTICIPANT_STATE_APPROVED.equals(p.getState()))) {
+            return PullRequestReviewState.APPROVED;
+        }
+        return PullRequestReviewState.PENDING;
     }
 }

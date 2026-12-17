@@ -476,6 +476,30 @@ public class PatchServiceIntegrationTest {
     }
 
     @Test
+    void testMergePullRequest() {
+        Project project = createWorkspaceWithSingleRepository();
+
+        // applying the patch creates the pull request, which may be merged
+        ProjectOperationProgress<PatchExecutionResult> applyProgress =
+                requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID,
+                        addFileArguments(), DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
+        var applied = requireDetail(applyProgress, PatchExecutionResult.AppliedResultDetail.class);
+        assertThat(applied.isPullRequestMergeable()).isTrue();
+
+        // applying again finds the still open pull request, which may still be merged
+        ProjectOperationProgress<PatchExecutionResult> reapplyProgress =
+                requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID,
+                        addFileArguments(), DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
+        var stillOpen = requireDetail(reapplyProgress, PatchExecutionResult.PullRequestStillOpenResultDetail.class);
+        assertThat(stillOpen.isPullRequestMergeable()).isTrue();
+
+        patchService.mergePullRequest(project, applied.getPullRequest());
+
+        // the pull request is no longer open
+        assertThat(integrationTestFileSystemProjectDiscovery.getOpenPullRequests(project)).isEmpty();
+    }
+
+    @Test
     void testStopWithBranchOverride() {
         Project project = createWorkspaceWithSingleRepository();
         String customBranch = "custom/my-branch";

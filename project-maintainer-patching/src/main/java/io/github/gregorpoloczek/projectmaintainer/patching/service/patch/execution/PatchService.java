@@ -343,6 +343,7 @@ public class PatchService {
         if (openPullRequest != null) {
             return PatchExecutionResult.PullRequestStillOpenResultDetail.builder()
                     .pullRequest(openPullRequest)
+                    .pullRequestMergeable(this.isPullRequestMergeable(executionContext, openPullRequest))
                     .remoteBranch(remoteBranch)
                     .build();
         }
@@ -401,7 +402,30 @@ public class PatchService {
                 .remoteBranch(remoteBranch)
                 .commitMessage(executionContext.getPatchContext().getPullRequestCommitMessage())
                 .pullRequest(pullRequest)
+                .pullRequestMergeable(this.isPullRequestMergeable(executionContext, pullRequest))
                 .build();
+    }
+
+    /**
+     * Returns whether the pull request may be merged right now. Failing to determine it does not fail the patch
+     * operation, the pull request is then considered not mergeable.
+     */
+    private boolean isPullRequestMergeable(PatchExecutionContext executionContext, PullRequest pullRequest) {
+        try {
+            return this.gitService.isPullRequestMergeable(executionContext, pullRequest);
+        } catch (RuntimeException e) {
+            log.warn("Could not determine whether pull request {} of {} is mergeable.", pullRequest.getId(),
+                    executionContext.getFQPN(), e);
+            return false;
+        }
+    }
+
+    /**
+     * Merges the given pull request of the given project, e.g. the one created by applying a patch.
+     */
+    public void mergePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+        log.info("Merging pull request \"{}\" of \"{}\".", pullRequest.getTitle(), projectRelatable.getFQPN());
+        this.gitService.mergePullRequest(projectRelatable, pullRequest);
     }
 
     private String getDefaultPullRequestTitle(Patch patch) {

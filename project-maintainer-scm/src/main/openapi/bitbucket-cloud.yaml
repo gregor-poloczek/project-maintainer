@@ -53,6 +53,13 @@ paths:
           in: query
           schema:
             type: string
+        - name: fields
+          in: query
+          description: >
+            Partial response selector, e.g. "+values.participants" to include the participants, which are not
+            contained in the list by default
+          schema:
+            type: string
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/Pagelen"
       responses:
@@ -97,6 +104,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PullRequest"
+
+  /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/merge:
+    post:
+      operationId: mergePullRequest
+      tags: [ V2PullRequests ]
+      parameters:
+        - $ref: "#/components/parameters/Workspace"
+        - $ref: "#/components/parameters/RepoSlug"
+        - $ref: "#/components/parameters/PullRequestId"
+      responses:
+        "200":
+          description: The merged pull request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PullRequest"
+        "202":
+          description: >
+            The merge takes longer or the pull request has been added to a merge queue; the Location header contains
+            the URL to poll for the merge status
+
+  /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/mergeability/checks:
+    get:
+      operationId: listPullRequestMergeabilityChecks
+      tags: [ V2PullRequests ]
+      parameters:
+        - $ref: "#/components/parameters/Workspace"
+        - $ref: "#/components/parameters/RepoSlug"
+        - $ref: "#/components/parameters/PullRequestId"
+      responses:
+        "200":
+          description: The checks determining whether the pull request can be merged by the current user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MergeabilityChecks"
 
   /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/tasks:
     get:
@@ -292,6 +335,22 @@ components:
           $ref: "#/components/schemas/PullRequestEndpoint"
         links:
           $ref: "#/components/schemas/PullRequestLinks"
+        participants:
+          description: Only contained when requesting a single pull request, or via the "fields" parameter
+          type: array
+          items:
+            $ref: "#/components/schemas/Participant"
+    Participant:
+      type: object
+      properties:
+        role:
+          description: PARTICIPANT or REVIEWER
+          type: string
+        approved:
+          type: boolean
+        state:
+          description: approved, changes_requested or null
+          type: string
     NewPullRequest:
       type: object
       required: [ title, source, destination ]
@@ -322,6 +381,29 @@ components:
       properties:
         href:
           type: string
+
+    # --- pull request mergeability ---
+    MergeabilityChecks:
+      type: object
+      required: [ values ]
+      properties:
+        values:
+          type: array
+          items:
+            $ref: "#/components/schemas/MergeabilityCheck"
+    MergeabilityCheck:
+      type: object
+      required: [ type, blocking ]
+      properties:
+        type:
+          description: e.g. pullrequest_state_check, current_user_permission_check, git_mergeability_check
+          type: string
+        status:
+          description: PASSED, FAILED, PENDING, SKIPPED or UNKNOWN
+          type: string
+        blocking:
+          description: Whether this check currently prevents the pull request from being merged
+          type: boolean
 
     # --- pull request tasks ---
     PaginatedTasks:

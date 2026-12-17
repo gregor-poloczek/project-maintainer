@@ -8,6 +8,7 @@ import com.vaadin.flow.component.AttachEvent;
 import com.vaadin.flow.component.ClickEvent;
 import com.vaadin.flow.component.Component;
 import com.vaadin.flow.component.DetachEvent;
+import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.checkbox.Checkbox;
 import com.vaadin.flow.component.combobox.ComboBox;
 import com.vaadin.flow.component.contextmenu.MenuItem;
@@ -30,6 +31,7 @@ import com.vaadin.flow.router.Route;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.OperationProgress.State;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgress;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.ProjectOperationProgressListener;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.PullRequest;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
@@ -67,6 +69,7 @@ import java.util.stream.Collectors;
 
 import io.github.gregorpoloczek.projectmaintainer.ui.views.patching.components.StatisticsComponent;
 import lombok.experimental.UtilityClass;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.jspecify.annotations.NonNull;
@@ -80,6 +83,7 @@ import reactor.core.scheduler.Schedulers;
 
 @Route(value = "/workspace/:workspaceId/patch", layout = MainLayout.class)
 @JsModule("./diff2html-integration.js")
+@Slf4j
 public class PatchesView extends VerticalLayout implements BeforeEnterObserver {
     @UtilityClass
     public class Parameters {
@@ -222,7 +226,8 @@ public class PatchesView extends VerticalLayout implements BeforeEnterObserver {
 
         result.setItemDetailsRenderer(
                 new ComponentRenderer<>(item -> switch (item.getPatchOperationResult().orElse(null)) {
-                    case PatchExecutionResult per -> new PatchExecutionResultDetailView(per);
+                    case PatchExecutionResult per -> new PatchExecutionResultDetailView(per,
+                            (pullRequest, mergeButton) -> this.onMergeClick(item, pullRequest, mergeButton));
                     case PatchStopResult per -> new PatchStopResultDetailView(per);
                     case null -> null;
                     default -> new Div();
@@ -337,6 +342,27 @@ public class PatchesView extends VerticalLayout implements BeforeEnterObserver {
                 "Applying patch ...");
     }
 
+
+    /**
+     * Merges the pull request in the background. Afterwards, the item is reset as if no patch operation had happened.
+     */
+    private void onMergeClick(ProjectPatchItem item, PullRequest pullRequest, Button mergeButton) {
+        Mono.fromRunnable(() -> this.patchService.mergePullRequest(item, pullRequest))
+                .subscribeOn(Schedulers.boundedElastic())
+                .subscribe(
+                        _ -> {
+                        },
+                        e -> VaadinUtils.access(this, e, (v, t) -> {
+                            log.error("Merging pull request {} of {} failed.", pullRequest.getId(), item.getFQPN(), t);
+                            VaadinUtils.Notifications.showError("Merging pull request failed: " + t.getMessage());
+                            mergeButton.setEnabled(true);
+                        }),
+                        () -> VaadinUtils.access(this, v -> {
+                            VaadinUtils.Notifications.showSuccess("Pull request \"%s\" merged."
+                                    .formatted(pullRequest.getTitle()));
+                            v.clearItem(item);
+                        }));
+    }
 
     private void clearItem(ProjectPatchItem item) {
         item.clearResult();

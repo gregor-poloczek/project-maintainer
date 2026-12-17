@@ -11,4 +11,6 @@ public interface PullRequest {
     String getBrowserLink();
 
     Object getId();
+
+    PullRequestReviewState getReviewState();
 }

@@ -231,6 +231,20 @@ public class GitService {
     }
 
     /**
+     * Returns whether the current user may merge the given pull request of the given project right now.
+     */
+    public boolean isPullRequestMergeable(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+        return getProjectDiscovery(projectRelatable).isPullRequestMergeable(projectRelatable, pullRequest);
+    }
+
+    /**
+     * Merges the given pull request of the given project.
+     */
+    public void mergePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+        getProjectDiscovery(projectRelatable).mergePullRequest(projectRelatable, pullRequest);
+    }
+
+    /**
      * Closes (declines) the given pull request of the given project.
      */
     public void closePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {

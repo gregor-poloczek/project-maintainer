@@ -4,6 +4,7 @@ import io.github.gregorpoloczek.projectmaintainer.core.common.repository.Generic
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.ProjectDiscovery;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.ProjectDiscoveryContext;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.PullRequest;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.PullRequestReviewState;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.bitbucket.BitbucketCloudProjectDiscovery;
@@ -76,7 +77,9 @@ public class IntegrationTestFileSystemProjectDiscovery implements ProjectDiscove
                 .title(pullRequestCreation.getTitle())
                 .browserLink("https://www.google.de")
                 .sourceBranchName(pullRequestCreation.getSourceBranchName())
-                .targetBranchName(pullRequestCreation.getTargetBranchName()).build();
+                .targetBranchName(pullRequestCreation.getTargetBranchName())
+                .reviewState(PullRequestReviewState.PENDING)
+                .build();
         newValue.add(pullRequest);
         this.pullRequests.save(projectRelatable, newValue);
 
@@ -89,5 +92,16 @@ public class IntegrationTestFileSystemProjectDiscovery implements ProjectDiscove
         List<PullRequest> remaining = new ArrayList<>(this.pullRequests.find(projectRelatable).orElse(List.of()));
         remaining.removeIf(pR -> pR.getId().equals(pullRequest.getId()));
         this.pullRequests.save(projectRelatable, remaining);
+    }
+
+    @Override
+    public boolean isPullRequestMergeable(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+        return true;
+    }
+
+    @Override
+    public void mergePullRequest(ProjectRelatable projectRelatable, PullRequest pullRequest) {
+        // merging removes the pull request from the open ones (the branches are not merged in the remote repository)
+        this.closePullRequest(projectRelatable, pullRequest);
     }
 }
