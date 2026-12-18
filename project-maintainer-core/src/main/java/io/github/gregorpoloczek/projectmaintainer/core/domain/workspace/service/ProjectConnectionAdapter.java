@@ -1,6 +1,6 @@
 package io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 public interface ProjectConnectionAdapter<T extends ProjectConnection> {
     boolean supports(String type);

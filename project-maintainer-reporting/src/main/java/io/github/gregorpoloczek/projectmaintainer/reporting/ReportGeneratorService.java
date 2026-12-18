@@ -1,8 +1,5 @@
 package io.github.gregorpoloczek.projectmaintainer.reporting;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.PropertyNamingStrategies;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.label.Label;
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.label.LabelService;
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.ProjectAnalysisService;
@@ -36,6 +33,7 @@ import jakarta.validation.Validator;
 import jakarta.validation.ValidatorFactory;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -58,6 +56,9 @@ import org.apache.commons.io.FilenameUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 @Service
 @RequiredArgsConstructor
@@ -84,14 +85,15 @@ public class ReportGeneratorService {
 
     @PostConstruct
     void init() {
-        ObjectMapper objectMapper = new ObjectMapper(new YAMLFactory())
-                .setPropertyNamingStrategy(
-                        PropertyNamingStrategies.KEBAB_CASE);
+        ObjectMapper objectMapper = YAMLMapper.builder()
+                .propertyNamingStrategy(PropertyNamingStrategies.KEBAB_CASE)
+                .build();
         for (Resource resource : reportFiles) {
             try {
-                ReportFile reportFile =
-                        objectMapper.readValue(resource.getURL(),
-                                ReportFile.class);
+                ReportFile reportFile;
+                try (InputStream in = resource.getInputStream()) {
+                    reportFile = objectMapper.readValue(in, ReportFile.class);
+                }
 
                 try (ValidatorFactory factory = Validation.buildDefaultValidatorFactory()) {
                     Validator validator = factory.getValidator();

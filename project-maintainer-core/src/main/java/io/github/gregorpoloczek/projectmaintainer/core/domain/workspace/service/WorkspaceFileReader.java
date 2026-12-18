@@ -1,8 +1,5 @@
 package io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectImpl;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectMetaData;
@@ -14,6 +11,9 @@ import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -29,7 +29,7 @@ import java.util.Optional;
 public class WorkspaceFileReader {
 
     @Qualifier("workspaceFileObjectMapper")
-    ObjectMapper workspaceFileObjectMapper;
+    YAMLMapper workspaceFileObjectMapper;
     List<ProjectConnectionAdapter<?>> projectConnectionAdapters;
 
     @Value
@@ -47,8 +47,8 @@ public class WorkspaceFileReader {
             Optional<String> maybeVersion = Optional.of(workspaceFileObjectMapper.readTree(content)).filter(JsonNode::isObject)
                     .map(ObjectNode.class::cast)
                     .map(o -> o.get("version"))
-                    .filter(JsonNode::isTextual)
-                    .map(JsonNode::asText)
+                    .filter(JsonNode::isString)
+                    .map(JsonNode::asString)
                     .filter(StringUtils::isNotBlank);
 
             if (maybeVersion.isEmpty()) {

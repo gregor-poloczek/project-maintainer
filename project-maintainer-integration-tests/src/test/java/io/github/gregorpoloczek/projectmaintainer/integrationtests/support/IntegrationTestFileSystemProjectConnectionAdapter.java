@@ -1,11 +1,11 @@
 package io.github.gregorpoloczek.projectmaintainer.integrationtests.support;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.ProjectConnectionAdapter;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.UnsupportedProjectConnectionVersionException;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.WorkspaceFileV1;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -26,7 +26,7 @@ public class IntegrationTestFileSystemProjectConnectionAdapter implements Projec
                 IntegrationTestFileSystemProjectConnection.builder()
                         .id(projectConnectionV1.getId());
         for (JsonNode remoteRepository : projectConnectionV1.getSettings().path(REMOTE_REPOSITORIES)) {
-            builder.remoteRepository(Path.of(remoteRepository.asText()));
+            builder.remoteRepository(Path.of(remoteRepository.asString()));
         }
         return builder.build();
     }

@@ -1,10 +1,10 @@
 package io.github.gregorpoloczek.projectmaintainer.integrationtests.support;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.ProjectConnectionAdapter;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.WorkspaceFileV1;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
@@ -23,7 +23,7 @@ public class TestProjectConnectionAdapter implements ProjectConnectionAdapter<Te
         TestProjectConnection.TestProjectConnectionBuilder builder = TestProjectConnection.builder()
                 .id(projectConnectionV1.getId());
         for (JsonNode projectName : projectConnectionV1.getSettings().path(PROJECT_NAMES)) {
-            builder.projectName(projectName.asText());
+            builder.projectName(projectName.asString());
         }
         return builder.build();
     }

@@ -1,6 +1,6 @@
 package io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import lombok.AllArgsConstructor;
 import lombok.Builder;

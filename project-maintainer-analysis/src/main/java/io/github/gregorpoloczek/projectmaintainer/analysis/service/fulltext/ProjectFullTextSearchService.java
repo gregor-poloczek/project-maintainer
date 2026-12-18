@@ -1,6 +1,5 @@
 package io.github.gregorpoloczek.projectmaintainer.analysis.service.fulltext;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectFileLocation;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
@@ -53,6 +52,8 @@ import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.store.FSDirectory;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 @Slf4j
 @Service
@@ -85,7 +86,7 @@ public class ProjectFullTextSearchService {
         //  dann bleiben, aber müsste aktualisiert werden
 
         // TODO state json datei mit echter klasse abbilden
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = new JsonMapper();
         String currentLatestCommitHash = workingCopy.getLatestCommit()
                 .map(Commit::getHash)
                 .orElse("NOT_AVAILABLE");

@@ -1,16 +1,14 @@
 package io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.config;
 
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.databind.JsonSerializer;
-import com.fasterxml.jackson.databind.SerializerProvider;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.databind.SerializationContext;
+import tools.jackson.databind.ValueSerializer;
 
-import java.io.IOException;
-
-public class FQPNSerializer extends JsonSerializer<FQPN> {
+public class FQPNSerializer extends ValueSerializer<FQPN> {
 
     @Override
-    public void serialize(FQPN value, JsonGenerator gen, SerializerProvider serializers) throws IOException {
+    public void serialize(FQPN value, JsonGenerator gen, SerializationContext context) {
         gen.writeString(value.getValue());
     }
 }

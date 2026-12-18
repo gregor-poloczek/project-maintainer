@@ -1,6 +1,5 @@
 package io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectMetaData;
 import lombok.AccessLevel;
@@ -8,6 +7,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -20,7 +21,7 @@ import java.util.List;
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
 public class WorkspaceFileWriter {
     @Qualifier("workspaceFileObjectMapper")
-    ObjectMapper workspaceFileObjectMapper;
+    YAMLMapper workspaceFileObjectMapper;
     List<ProjectConnectionAdapter<?>> projectConnectionAdapters;
 
     public void write(WorkspaceImpl workspace, Path workspaceFile) throws IOException {
@@ -37,7 +38,7 @@ public class WorkspaceFileWriter {
 
         try (FileOutputStream out = new FileOutputStream(workspaceFile.toFile(), false)) {
             workspaceFileObjectMapper.writeValue(out, ymlContents);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             Files.deleteIfExists(workspaceFile);
             throw e;
         }

@@ -16,7 +16,7 @@ public class MenuItemUtils {
         iconComponent.getStyle().setMarginRight("var(--lumo-space-s)");
         MenuItem preview = menuBar.addItem(iconComponent, callback);
         preview.add(new Text(label));
-        menuBar.setTooltipText(preview, tooltipText);
+        preview.setTooltipText(tooltipText);
     }
 
 }

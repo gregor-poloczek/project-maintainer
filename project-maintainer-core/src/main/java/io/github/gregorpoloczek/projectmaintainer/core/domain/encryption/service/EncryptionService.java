@@ -1,20 +1,19 @@
 package io.github.gregorpoloczek.projectmaintainer.core.domain.encryption.service;
 
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationContext;
-import com.fasterxml.jackson.databind.JsonDeserializer;
-import com.fasterxml.jackson.databind.JsonSerializer;
-import com.fasterxml.jackson.databind.SerializerProvider;
 import io.github.gregorpoloczek.projectmaintainer.core.common.properties.ApplicationProperties;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.SneakyThrows;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.core.JsonParser;
+import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.SerializationContext;
+import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.ValueSerializer;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -27,17 +26,17 @@ public class EncryptionService {
     private SecretKeySpec secretKey;
     private final ApplicationProperties applicationProperties;
 
-    public class SecretStringSerializer extends JsonSerializer<SecretString> {
+    public class SecretStringSerializer extends ValueSerializer<SecretString> {
 
         @Override
-        public void serialize(SecretString value, JsonGenerator gen, SerializerProvider serializers) throws IOException {
+        public void serialize(SecretString value, JsonGenerator gen, SerializationContext context) {
             gen.writeString(EncryptionService.this.encrypt(value.getValue()));
         }
     }
 
-    public class SecretStringDeserializer extends JsonDeserializer<SecretString> {
+    public class SecretStringDeserializer extends ValueDeserializer<SecretString> {
         @Override
-        public SecretString deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
+        public SecretString deserialize(JsonParser p, DeserializationContext context) {
             return new SecretString(EncryptionService.this.decrypt(p.getValueAsString()));
         }
     }

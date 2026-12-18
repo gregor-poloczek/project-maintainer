@@ -1,6 +1,5 @@
 package io.github.gregorpoloczek.projectmaintainer.analysis.service.fulltext.analyzers.nodejs;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.fulltext.analyzers.common.AnalysisContext;
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.fulltext.analyzers.common.FactsCollector;
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.fulltext.analyzers.common.ProjectAnalyzer;
@@ -20,15 +19,16 @@ import java.util.regex.Pattern;
 import lombok.NonNull;
 import org.apache.commons.io.FileUtils;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
 
 @Component
 public class NodeJSAnalyzer implements ProjectAnalyzer {
 
-    public NodeJSAnalyzer(final ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
+    public NodeJSAnalyzer(final JsonMapper jsonMapper) {
+        this.jsonMapper = jsonMapper;
     }
 
-    private final ObjectMapper objectMapper;
+    private final JsonMapper jsonMapper;
 
     @Override
     public void analyze(final @NonNull AnalysisContext context) {
@@ -87,7 +87,7 @@ public class NodeJSAnalyzer implements ProjectAnalyzer {
         PackageJSON packageJSON;
         try {
             String raw = FileUtils.readFileToString(file, StandardCharsets.UTF_8);
-            packageJSON = objectMapper.readValue(raw, PackageJSON.class);
+            packageJSON = jsonMapper.readValue(raw, PackageJSON.class);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

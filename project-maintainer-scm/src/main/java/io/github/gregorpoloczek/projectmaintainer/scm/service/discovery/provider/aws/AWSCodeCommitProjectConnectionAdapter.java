@@ -1,6 +1,6 @@
 package io.github.gregorpoloczek.projectmaintainer.scm.service.discovery.provider.aws;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.encryption.service.SecretString;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.ProjectConnectionAdapter;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.UnsupportedProjectConnectionVersionException;
