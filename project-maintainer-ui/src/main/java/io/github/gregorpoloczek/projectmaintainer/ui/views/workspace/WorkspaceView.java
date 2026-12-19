@@ -283,22 +283,8 @@ public class WorkspaceView extends VerticalLayout implements BeforeEnterObserver
         });
         projectConnectionFormComponent.setValue(cf);
 
-        Button deleteButton = new Button(MaterialIcons.DELETE.create());
-        deleteButton.setTooltipText("Delete connection");
-
-        HorizontalLayout wrapper = new HorizontalLayout((Component) projectConnectionFormComponent, deleteButton);
-        wrapper.getStyle()
-                .setBorderRadius("var(--lumo-border-radius-l)");
-
-        wrapper.addClassNames(
-                LumoUtility.Border.ALL,
-                LumoUtility.BorderColor.CONTRAST_20);
-        HorizontalLayout row = new HorizontalLayout(wrapper, deleteButton);
-        row.setFlexGrow(1, wrapper);
-        row.setPadding(false);
-        row.setWidthFull();
-
-        deleteButton.addClickListener(e -> {
+        ProjectConnectionRow<T> row = new ProjectConnectionRow<>(projectConnectionFormComponent);
+        row.addDeleteListener(_ -> {
             this.connectionFormsLayout.remove(row);
             this.projectConnectionFormComponents.remove(projectConnectionFormComponent);
         });
