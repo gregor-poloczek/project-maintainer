@@ -20,8 +20,14 @@
 * The complete project is locked, independent of its working copy or any other files.
 * The locks are held by the `ProjectLockService`, not by the objects representing a project (those are replaced, e.g.
   when projects are discovered again). Every project offers its lock as `ProjectLock` facet.
-* The lock is reentrant per thread. A feature holding the lock for reading may upgrade to writing, once all other
-  readers are done. While a feature waits for writing, new readers wait as well (writers are not starved).
+* The lock is reentrant per thread. While a feature waits for writing, new readers wait as well (writers are not
+  starved).
+* A feature that reads, but may decide to write later, must announce it by locking for upgradable reading
+  (`UPGRADABLE_READ`). Only one feature at a time may hold the lock in this mode (besides any number of plain readers),
+  so upgrades never wait for each other. It upgrades to writing once all other readers are done. Plain readers must
+  not upgrade (fails immediately with a `ProjectLockUpgradeNotAllowedException`).
+* A thread may lock only one project at a time (fails immediately with a `MultipleProjectsLockedException`). Otherwise, two
+  threads locking two projects in a different order would wait for each other.
 * Waiting ends after `project-maintainer.project-lock-timeout` (default: 10s) with a `ProjectLockTimeoutException`, or
   as soon as the waiting operation is interrupted (`ProjectOperationInterruptedException`).
 * The lock tracks which features hold it and wait for it (`ProjectLock.getState()`). Visualizing it in the UI comes

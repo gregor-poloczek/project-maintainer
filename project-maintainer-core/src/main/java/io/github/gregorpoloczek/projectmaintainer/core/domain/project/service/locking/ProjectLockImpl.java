@@ -19,11 +19,15 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
+import static io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockMode.READ;
+import static io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockMode.UPGRADABLE_READ;
+import static io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockMode.WRITE;
+
 /**
  * Read-write lock of a single project, see {@link ProjectLock}.
  * <p>
- * Unlike {@link java.util.concurrent.locks.ReentrantReadWriteLock}, it allows upgrading from reading to writing, and
- * keeps track of the features holding and waiting for it.
+ * Unlike {@link java.util.concurrent.locks.ReentrantReadWriteLock}, it allows upgrading from reading to writing (via
+ * {@link ProjectLockMode#UPGRADABLE_READ}), and keeps track of the features holding and waiting for it.
  */
 @Slf4j
 final class ProjectLockImpl implements ProjectLock {
@@ -35,18 +39,21 @@ final class ProjectLockImpl implements ProjectLock {
 
     private final FQPN fqpn;
     private final Supplier<Duration> timeout;
+    private final ThreadLockRegistry threadLockRegistry;
 
     private final ReentrantLock monitor = new ReentrantLock();
     private final Condition stateChanged = monitor.newCondition();
 
     // guarded by monitor
     private Hold writeHold;
+    private Hold upgradableReadHold;
     private final Map<Thread, Hold> readHolds = new LinkedHashMap<>();
     private final List<WaitingThread> waitingThreads = new ArrayList<>();
 
-    ProjectLockImpl(FQPN fqpn, Supplier<Duration> timeout) {
+    ProjectLockImpl(FQPN fqpn, Supplier<Duration> timeout, ThreadLockRegistry threadLockRegistry) {
         this.fqpn = fqpn;
         this.timeout = timeout;
+        this.threadLockRegistry = threadLockRegistry;
     }
 
     @RequiredArgsConstructor
@@ -62,12 +69,17 @@ final class ProjectLockImpl implements ProjectLock {
 
     @Override
     public ProjectLockHandle lockForReading(ProjectFeature feature, Interruptable interruptable) {
-        return acquire(ProjectLockMode.READ, feature, interruptable);
+        return acquire(READ, feature, interruptable);
+    }
+
+    @Override
+    public ProjectLockHandle lockForUpgradableReading(ProjectFeature feature, Interruptable interruptable) {
+        return acquire(UPGRADABLE_READ, feature, interruptable);
     }
 
     @Override
     public ProjectLockHandle lockForWriting(ProjectFeature feature, Interruptable interruptable) {
-        return acquire(ProjectLockMode.WRITE, feature, interruptable);
+        return acquire(WRITE, feature, interruptable);
     }
 
     @Override
@@ -81,17 +93,33 @@ final class ProjectLockImpl implements ProjectLock {
     }
 
     private ProjectLockHandle acquire(ProjectLockMode mode, ProjectFeature feature, Interruptable interruptable) {
+        threadLockRegistry.checkMayLock(fqpn, feature, mode);
         Thread current = Thread.currentThread();
         monitor.lock();
         try {
+            checkNoForbiddenUpgrade(mode, feature, current);
             if (!canAcquire(mode, current)) {
                 awaitAcquirable(mode, feature, interruptable, current);
             }
             grant(mode, feature, current);
+            threadLockRegistry.locked(fqpn);
             log.debug("{} locked \"{}\" for {}.", feature, fqpn, mode);
             return new Handle(mode, feature, current);
         } finally {
             monitor.unlock();
+        }
+    }
+
+    /**
+     * A thread only reading (without having announced to upgrade) must neither write nor announce to upgrade later:
+     * two threads doing so would wait for each other forever.
+     */
+    private void checkNoForbiddenUpgrade(ProjectLockMode mode, ProjectFeature feature, Thread current) {
+        boolean readsOnly = readHolds.containsKey(current)
+                && !isHeldBy(upgradableReadHold, current)
+                && !isHeldBy(writeHold, current);
+        if (mode != READ && readsOnly) {
+            throw new ProjectLockUpgradeNotAllowedException(fqpn, feature, mode);
         }
     }
 
@@ -125,22 +153,41 @@ final class ProjectLockImpl implements ProjectLock {
 
     private boolean canAcquire(ProjectLockMode mode, Thread current) {
         if (writeHold != null) {
-            // writing is exclusive, only the writing thread itself may lock again (for reading or writing)
+            // writing is exclusive, only the writing thread itself may lock again (in any mode)
             return writeHold.thread == current;
         }
+        boolean readsAlready = readHolds.containsKey(current) || isHeldBy(upgradableReadHold, current);
         return switch (mode) {
             // reentrant reads are always granted (otherwise a reader could block itself), new readers give way to
             // threads waiting for writing
-            case READ -> readHolds.containsKey(current) || waitingThreads.stream()
-                    .noneMatch(w -> w.mode() == ProjectLockMode.WRITE && w.thread() != current);
-            // also upgrades, if the current thread is the only reader
-            case WRITE -> readHolds.keySet().stream().allMatch(t -> t == current);
+            case READ -> readsAlready || noOtherThreadWaitsForWriting(current);
+            // only one thread at a time may announce to upgrade, hence upgrades never wait for each other
+            case UPGRADABLE_READ -> upgradableReadHold != null
+                    ? upgradableReadHold.thread == current
+                    : readsAlready || noOtherThreadWaitsForWriting(current);
+            // upgrades as well, once the other (plain) readers are done
+            case WRITE -> readHolds.keySet().stream().allMatch(t -> t == current)
+                    && (upgradableReadHold == null || upgradableReadHold.thread == current);
         };
+    }
+
+    private boolean noOtherThreadWaitsForWriting(Thread current) {
+        return waitingThreads.stream().noneMatch(w -> w.mode() == WRITE && w.thread() != current);
+    }
+
+    private static boolean isHeldBy(Hold hold, Thread thread) {
+        return hold != null && hold.thread == thread;
     }
 
     private void grant(ProjectLockMode mode, ProjectFeature feature, Thread current) {
         Hold hold = switch (mode) {
             case READ -> readHolds.computeIfAbsent(current, t -> new Hold(t, feature, Instant.now()));
+            case UPGRADABLE_READ -> {
+                if (upgradableReadHold == null) {
+                    upgradableReadHold = new Hold(current, feature, Instant.now());
+                }
+                yield upgradableReadHold;
+            }
             case WRITE -> {
                 if (writeHold == null) {
                     writeHold = new Hold(current, feature, Instant.now());
@@ -154,14 +201,19 @@ final class ProjectLockImpl implements ProjectLock {
     private void release(ProjectLockMode mode, ProjectFeature feature, Thread owner) {
         monitor.lock();
         try {
-            Hold hold = mode == ProjectLockMode.READ ? readHolds.get(owner) : writeHold;
+            Hold hold = switch (mode) {
+                case READ -> readHolds.get(owner);
+                case UPGRADABLE_READ -> upgradableReadHold;
+                case WRITE -> writeHold;
+            };
             if (--hold.count == 0) {
-                if (mode == ProjectLockMode.READ) {
-                    readHolds.remove(owner);
-                } else {
-                    writeHold = null;
+                switch (mode) {
+                    case READ -> readHolds.remove(owner);
+                    case UPGRADABLE_READ -> upgradableReadHold = null;
+                    case WRITE -> writeHold = null;
                 }
             }
+            threadLockRegistry.unlocked(fqpn);
             log.debug("{} unlocked \"{}\" for {}.", feature, fqpn, mode);
             stateChanged.signalAll();
         } finally {
@@ -172,9 +224,13 @@ final class ProjectLockImpl implements ProjectLock {
     private ProjectLockState createState() {
         List<ProjectLockState.Holder> holders = new ArrayList<>();
         if (writeHold != null) {
-            holders.add(new ProjectLockState.Holder(writeHold.feature, ProjectLockMode.WRITE, writeHold.since));
+            holders.add(new ProjectLockState.Holder(writeHold.feature, WRITE, writeHold.since));
         }
-        readHolds.values().forEach(h -> holders.add(new ProjectLockState.Holder(h.feature, ProjectLockMode.READ, h.since)));
+        if (upgradableReadHold != null) {
+            holders.add(new ProjectLockState.Holder(upgradableReadHold.feature, UPGRADABLE_READ,
+                    upgradableReadHold.since));
+        }
+        readHolds.values().forEach(h -> holders.add(new ProjectLockState.Holder(h.feature, READ, h.since)));
         List<ProjectLockState.Waiter> waiters = waitingThreads.stream()
                 .map(w -> new ProjectLockState.Waiter(w.feature(), w.mode(), w.since()))
                 .toList();

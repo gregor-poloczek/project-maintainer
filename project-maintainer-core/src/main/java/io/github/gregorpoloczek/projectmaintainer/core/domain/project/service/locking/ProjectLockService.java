@@ -21,9 +21,10 @@ public class ProjectLockService {
 
     private final ApplicationProperties applicationProperties;
     private final Map<FQPN, ProjectLockImpl> locks = new ConcurrentHashMap<>();
+    private final ThreadLockRegistry threadLockRegistry = new ThreadLockRegistry();
 
     public ProjectLock getLock(ProjectRelatable projectRelatable) {
         return locks.computeIfAbsent(projectRelatable.getFQPN(),
-                fqpn -> new ProjectLockImpl(fqpn, applicationProperties::getProjectLockTimeout));
+                fqpn -> new ProjectLockImpl(fqpn, applicationProperties::getProjectLockTimeout, threadLockRegistry));
     }
 }

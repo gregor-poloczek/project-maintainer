@@ -21,6 +21,7 @@ import static io.github.gregorpoloczek.projectmaintainer.core.domain.project.ser
 import static io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectFeature.PATCHING;
 import static io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectFeature.REPORTING;
 import static io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockMode.READ;
+import static io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockMode.UPGRADABLE_READ;
 import static io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockMode.WRITE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -41,7 +42,7 @@ class ProjectLockImplTest {
 
     @Test
     void severalFeaturesReadAtTheSameTime() throws Exception {
-        ProjectLockImpl lock = new ProjectLockImpl(FQPN_, () -> SHORT_TIMEOUT);
+        ProjectLockImpl lock = newLock(SHORT_TIMEOUT);
 
         try (var _ = lock.lockForReading(ANALYSIS, Interruptable.NEVER)) {
             inOtherThread(() -> {
@@ -59,7 +60,7 @@ class ProjectLockImplTest {
 
     @Test
     void writingIsExclusive_otherFeatureTimesOut() throws Exception {
-        ProjectLockImpl lock = new ProjectLockImpl(FQPN_, () -> SHORT_TIMEOUT);
+        ProjectLockImpl lock = newLock(SHORT_TIMEOUT);
 
         try (var _ = lock.lockForWriting(PATCHING, Interruptable.NEVER)) {
             Future<?> reader = inOtherThread(() -> lock.lockForReading(ANALYSIS, Interruptable.NEVER));
@@ -81,7 +82,7 @@ class ProjectLockImplTest {
 
     @Test
     void writerWaitsUntilReadersAreDone() throws Exception {
-        ProjectLockImpl lock = new ProjectLockImpl(FQPN_, () -> LONG_TIMEOUT);
+        ProjectLockImpl lock = newLock(LONG_TIMEOUT);
 
         Future<?> writer;
         try (var _ = lock.lockForReading(ANALYSIS, Interruptable.NEVER)) {
@@ -103,27 +104,60 @@ class ProjectLockImplTest {
     }
 
     @Test
-    void readerCanUpgradeToWriting() {
-        ProjectLockImpl lock = new ProjectLockImpl(FQPN_, () -> SHORT_TIMEOUT);
+    void upgradableReaderCanUpgradeToWriting() {
+        ProjectLockImpl lock = newLock(SHORT_TIMEOUT);
 
-        try (var _ = lock.lockForReading(ANALYSIS, Interruptable.NEVER)) {
+        try (var _ = lock.lockForUpgradableReading(ANALYSIS, Interruptable.NEVER)) {
             try (var write = lock.lockForWriting(PATCHING, Interruptable.NEVER)) {
                 assertThat(write.getMode()).isEqualTo(WRITE);
                 assertThat(lock.getState().holders())
                         .extracting(ProjectLockState.Holder::feature, ProjectLockState.Holder::mode)
-                        .containsExactly(
-                                tuple(PATCHING, WRITE),
-                                tuple(ANALYSIS, READ));
+                        .containsExactly(tuple(PATCHING, WRITE), tuple(ANALYSIS, UPGRADABLE_READ));
             }
             // back to reading only
+            assertThat(lock.getState().holders()).extracting(ProjectLockState.Holder::mode)
+                    .containsExactly(UPGRADABLE_READ);
+        }
+        assertThat(lock.isLocked()).isFalse();
+    }
+
+    @Test
+    void plainReaderCannotUpgrade() {
+        ProjectLockImpl lock = newLock(SHORT_TIMEOUT);
+
+        try (var _ = lock.lockForReading(ANALYSIS, Interruptable.NEVER)) {
+            assertThatThrownBy(() -> lock.lockForWriting(PATCHING, Interruptable.NEVER))
+                    .isInstanceOfSatisfying(ProjectLockUpgradeNotAllowedException.class, e -> {
+                        assertThat(e.getFQPN()).isEqualTo(FQPN_);
+                        assertThat(e.getFeature()).isEqualTo(PATCHING);
+                        assertThat(e.getMode()).isEqualTo(WRITE);
+                    })
+                    .hasMessageContaining("lock it for UPGRADABLE_READ instead");
+            assertThatThrownBy(() -> lock.lockForUpgradableReading(PATCHING, Interruptable.NEVER))
+                    .isInstanceOf(ProjectLockUpgradeNotAllowedException.class);
             assertThat(lock.getState().holders()).extracting(ProjectLockState.Holder::mode).containsExactly(READ);
         }
         assertThat(lock.isLocked()).isFalse();
     }
 
     @Test
+    void upgradableReaderAllowsPlainReaders_butNoSecondUpgradableReader() throws Exception {
+        ProjectLockImpl lock = newLock(SHORT_TIMEOUT);
+
+        try (var _ = lock.lockForUpgradableReading(ANALYSIS, Interruptable.NEVER)) {
+            inOtherThread(() -> lock.lockForReading(REPORTING, Interruptable.NEVER).close()).get(5, TimeUnit.SECONDS);
+
+            Future<?> secondUpgradableReader =
+                    inOtherThread(() -> lock.lockForUpgradableReading(PATCHING, Interruptable.NEVER));
+            assertThatThrownBy(() -> secondUpgradableReader.get(5, TimeUnit.SECONDS))
+                    .cause()
+                    .isInstanceOf(ProjectLockTimeoutException.class);
+        }
+    }
+
+    @Test
     void upgradeWaitsUntilOtherReadersAreDone() throws Exception {
-        ProjectLockImpl lock = new ProjectLockImpl(FQPN_, () -> LONG_TIMEOUT);
+        ProjectLockImpl lock = newLock(LONG_TIMEOUT);
         CountDownLatch otherReaderLocked = new CountDownLatch(1);
         CountDownLatch releaseOtherReader = new CountDownLatch(1);
         CountDownLatch upgraded = new CountDownLatch(1);
@@ -137,7 +171,7 @@ class ProjectLockImplTest {
         otherReaderLocked.await();
 
         Future<?> upgrading = inOtherThread(() -> {
-            try (var _ = lock.lockForReading(ANALYSIS, Interruptable.NEVER);
+            try (var _ = lock.lockForUpgradableReading(ANALYSIS, Interruptable.NEVER);
                  var _ = lock.lockForWriting(PATCHING, Interruptable.NEVER)) {
                 upgraded.countDown();
             }
@@ -153,37 +187,62 @@ class ProjectLockImplTest {
     }
 
     @Test
-    void twoReadersUpgradingAtTheSameTimeTimeOut() throws Exception {
-        ProjectLockImpl lock = new ProjectLockImpl(FQPN_, () -> SHORT_TIMEOUT);
-        CountDownLatch bothReading = new CountDownLatch(2);
+    void featuresAnnouncingToUpgradeTakeTurns_insteadOfWaitingForEachOther() throws Exception {
+        ProjectLockImpl lock = newLock(LONG_TIMEOUT);
+        CountDownLatch firstReading = new CountDownLatch(1);
+        CountDownLatch secondWaiting = new CountDownLatch(1);
 
-        Runnable upgrade = () -> {
-            try (var _ = lock.lockForReading(ANALYSIS, Interruptable.NEVER)) {
-                bothReading.countDown();
-                await(bothReading);
+        Future<?> first = inOtherThread(() -> {
+            try (var _ = lock.lockForUpgradableReading(ANALYSIS, Interruptable.NEVER)) {
+                firstReading.countDown();
+                secondWaiting.await();
                 lock.lockForWriting(PATCHING, Interruptable.NEVER).close();
             }
-        };
-        Future<?> first = inOtherThread(upgrade::run);
-        Future<?> second = inOtherThread(upgrade::run);
-
-        // at least one of them gives up, which allows the other one to upgrade
-        int timedOut = 0;
-        for (Future<?> future : List.of(first, second)) {
-            try {
-                future.get(5, TimeUnit.SECONDS);
-            } catch (java.util.concurrent.ExecutionException e) {
-                assertThat(e.getCause()).isInstanceOf(ProjectLockTimeoutException.class);
-                timedOut++;
+        });
+        firstReading.await();
+        Future<?> second = inOtherThread(() -> {
+            try (var _ = lock.lockForUpgradableReading(REPORTING, Interruptable.NEVER)) {
+                lock.lockForWriting(GIT, Interruptable.NEVER).close();
             }
-        }
-        assertThat(timedOut).isPositive();
+        });
+        awaitCondition(() -> !lock.getState().waiters().isEmpty());
+        assertThat(lock.getState().waiters()).extracting(ProjectLockState.Waiter::mode)
+                .containsExactly(UPGRADABLE_READ);
+        secondWaiting.countDown();
+
+        // both upgrade one after another, well before the timeout
+        first.get(5, TimeUnit.SECONDS);
+        second.get(5, TimeUnit.SECONDS);
         assertThat(lock.isLocked()).isFalse();
     }
 
     @Test
+    void threadLocksOnlyOneProjectAtATime() {
+        ThreadLockRegistry registry = new ThreadLockRegistry();
+        ProjectLockImpl lockA = new ProjectLockImpl(new FQPN(List.of("test", "owner", "a")), () -> SHORT_TIMEOUT, registry);
+        ProjectLockImpl lockB = new ProjectLockImpl(new FQPN(List.of("test", "owner", "b")), () -> SHORT_TIMEOUT, registry);
+
+        try (var _ = lockA.lockForWriting(PATCHING, Interruptable.NEVER)) {
+            // the same project may be locked again ...
+            lockA.lockForReading(ANALYSIS, Interruptable.NEVER).close();
+            // ... but no other one
+            assertThatThrownBy(() -> lockB.lockForReading(ANALYSIS, Interruptable.NEVER))
+                    .isInstanceOfSatisfying(MultipleProjectsLockedException.class, e -> {
+                        assertThat(e.getFQPN()).isEqualTo(new FQPN(List.of("test", "owner", "b")));
+                        assertThat(e.getLockedFQPN()).isEqualTo(new FQPN(List.of("test", "owner", "a")));
+                        assertThat(e.getFeature()).isEqualTo(ANALYSIS);
+                        assertThat(e.getMode()).isEqualTo(READ);
+                    })
+                    .hasMessageContaining("may lock only one project at a time");
+            assertThat(lockB.isLocked()).isFalse();
+        }
+        // once the first project is unlocked, another one may be locked
+        lockB.lockForWriting(PATCHING, Interruptable.NEVER).close();
+    }
+
+    @Test
     void waitingStopsAsSoonAsTheOperationIsInterrupted() throws Exception {
-        ProjectLockImpl lock = new ProjectLockImpl(FQPN_, () -> LONG_TIMEOUT);
+        ProjectLockImpl lock = newLock(LONG_TIMEOUT);
         AtomicBoolean interrupted = new AtomicBoolean(false);
 
         try (var _ = lock.lockForWriting(GIT, Interruptable.NEVER)) {
@@ -203,7 +262,7 @@ class ProjectLockImplTest {
 
     @Test
     void waitingWriterHoldsBackNewReaders_butNotReentrantOnes() throws Exception {
-        ProjectLockImpl lock = new ProjectLockImpl(FQPN_, () -> LONG_TIMEOUT);
+        ProjectLockImpl lock = newLock(LONG_TIMEOUT);
         AtomicBoolean writerInterrupted = new AtomicBoolean(false);
 
         try (var _ = lock.lockForReading(ANALYSIS, Interruptable.NEVER)) {
@@ -232,7 +291,7 @@ class ProjectLockImplTest {
 
     @Test
     void lockIsReleasedByTheAcquiringThreadOnly_andOnlyOnce() throws Exception {
-        ProjectLockImpl lock = new ProjectLockImpl(FQPN_, () -> SHORT_TIMEOUT);
+        ProjectLockImpl lock = newLock(SHORT_TIMEOUT);
         ProjectLockHandle handle = lock.lockForWriting(GIT, Interruptable.NEVER);
 
         assertThatThrownBy(() -> inOtherThread(handle::close).get(5, TimeUnit.SECONDS))
@@ -243,6 +302,10 @@ class ProjectLockImplTest {
         handle.close();
         handle.close();
         assertThat(lock.isLocked()).isFalse();
+    }
+
+    private static ProjectLockImpl newLock(Duration timeout) {
+        return new ProjectLockImpl(FQPN_, () -> timeout, new ThreadLockRegistry());
     }
 
     private interface ThrowingRunnable {
@@ -256,14 +319,6 @@ class ProjectLockImplTest {
         });
     }
 
-    private static void await(CountDownLatch latch) {
-        try {
-            latch.await();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-    }
 
     private static void awaitCondition(BooleanSupplier condition) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);

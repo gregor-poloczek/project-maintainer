@@ -12,8 +12,8 @@ import java.util.List;
 public record ProjectLockState(List<Holder> holders, List<Waiter> waiters) {
 
     /**
-     * A feature holding the lock. A thread holding the lock several times (reentrant, or after upgrading from reading
-     * to writing) is listed once per mode, with the feature that acquired it first.
+     * A feature holding the lock. A thread holding the lock several times (reentrant, or after upgrading to writing) is
+     * listed once per mode, with the feature that acquired it first.
      */
     public record Holder(ProjectFeature feature, ProjectLockMode mode, Instant since) {
     }
