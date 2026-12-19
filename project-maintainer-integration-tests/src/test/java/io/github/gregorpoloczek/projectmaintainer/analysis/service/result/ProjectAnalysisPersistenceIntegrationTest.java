@@ -8,10 +8,14 @@ import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Pr
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.Workspace;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.WorkspaceService;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.facets.BelongsToWorkspace;
 import io.github.gregorpoloczek.projectmaintainer.integrationtests.TestApplication;
 import io.github.gregorpoloczek.projectmaintainer.integrationtests.support.IntegrationTestCleanupExtension;
 import io.github.gregorpoloczek.projectmaintainer.integrationtests.support.IntegrationTestFileSystemProjectConnection;
 import io.github.gregorpoloczek.projectmaintainer.integrationtests.support.ObservableTestAnalyzer;
+import io.github.gregorpoloczek.projectmaintainer.integrationtests.support.ClearProjectCachesEventRecorder;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockMode;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockState;
 import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.Interruptable;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectFeature;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLock;
@@ -52,6 +56,7 @@ import java.util.stream.Stream;
 
 import static io.github.gregorpoloczek.projectmaintainer.integrationtests.support.OperationProgressAssertions.requireDone;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 @SpringBootTest(classes = TestApplication.class)
 @ActiveProfiles("test")
@@ -84,6 +89,8 @@ class ProjectAnalysisPersistenceIntegrationTest {
     ProjectAnalysisStore store;
     @Autowired
     ObservableTestAnalyzer observableTestAnalyzer;
+    @Autowired
+    ClearProjectCachesEventRecorder clearProjectCachesEventRecorder;
 
     private Path remoteRepository;
     private RevCommit commit;
@@ -109,6 +116,7 @@ class ProjectAnalysisPersistenceIntegrationTest {
     @SneakyThrows
     void tearDown() {
         observableTestAnalyzer.reset();
+        clearProjectCachesEventRecorder.reset();
         FileUtils.deleteDirectory(remoteRepository.toFile());
     }
 
@@ -266,6 +274,37 @@ class ProjectAnalysisPersistenceIntegrationTest {
                 .as("the second analysis reuses the results of the first one")
                 .isEqualTo(1);
         assertThat(labelService.hasLabel(project, JAVA)).isTrue();
+    }
+
+    @Test
+    void storedAnalysisIsDeletedWhenProjectCachesAreCleared() throws Exception {
+        Project project = createAttachedProject();
+        analyze(project);
+        Workspace workspace = project.requireFacet(BelongsToWorkspace.class).getWorkspace();
+        Path analysisDirectory = store.getAnalysisFile(project).getParent();
+        Path luceneDirectory = workspace.getDirectory().resolve("lucene-cache")
+                .resolve(project.getFQPN().toString().replace("::", "/"));
+        Path workingCopyDirectory = workingCopyService.require(project).getDirectory().toPath();
+        assertThat(luceneDirectory).exists();
+
+        int cleared = workspaceService.clearProjectCaches(workspace);
+
+        assertThat(cleared).isEqualTo(1);
+        assertThat(clearProjectCachesEventRecorder.getLockStates().get(project.getFQPN()).holders())
+                .as("event is published while the project is locked for writing")
+                .extracting(ProjectLockState.Holder::feature, ProjectLockState.Holder::mode)
+                .containsExactly(tuple(ProjectFeature.CACHES, ProjectLockMode.WRITE));
+        assertThat(analysisDirectory).doesNotExist();
+        assertThat(luceneDirectory).doesNotExist();
+        assertThat(labelService.find(project)).isEmpty();
+        assertThat(fingerprintRepository.find(project)).isEmpty();
+        assertThat(workingCopyService.isAttached(project)).isTrue();
+        assertThat(workingCopyDirectory.resolve("src/Main.java")).exists();
+
+        // the project gets analyzed from scratch
+        analyze(project);
+        assertThat(labelService.hasLabel(project, JAVA)).isTrue();
+        assertThat(store.getAnalysisFile(project)).exists();
     }
 
     @Test

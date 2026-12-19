@@ -13,6 +13,7 @@ public record ProjectFeature(@NonNull String name) {
     public static final ProjectFeature PATCHING = new ProjectFeature("Patching");
     public static final ProjectFeature ANALYSIS = new ProjectFeature("Analysis");
     public static final ProjectFeature REPORTING = new ProjectFeature("Reporting");
+    public static final ProjectFeature CACHES = new ProjectFeature("Caches");
 
     @Override
     public String toString() {

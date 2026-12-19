@@ -13,6 +13,10 @@ import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Pr
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectMetaData;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRepository;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ClearProjectCachesEvent;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectFeature;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLock;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.Interruptable;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.events.ProjectConnectionCreatedEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.events.ProjectConnectionDeletedEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.events.ProjectConnectionUpdatedEvent;
@@ -23,6 +27,7 @@ import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.exceptions.WorkspaceAlreadyExistsException;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.exceptions.WorkspaceNameInvalidException;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.exceptions.WorkspaceNotFoundException;
+import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
@@ -212,6 +217,40 @@ public class WorkspaceService {
         return workspacesDirectory.resolve(workspace.getId());
     }
 
+
+    /**
+     * Clears the caches of all projects of the given workspace (see {@link ClearProjectCachesEvent}). Working copies are
+     * kept.
+     * <p>
+     * The projects are processed one after another: each project is locked for writing, while the event is published
+     * for it. If the caches of a project cannot be cleared, the other projects are processed nevertheless.
+     *
+     * @return the number of projects whose caches have been cleared
+     * @throws RuntimeException the first failure, if the caches of any project could not be cleared (further failures
+     *                          are suppressed by it)
+     */
+    public int clearProjectCaches(@NonNull Workspace workspace) {
+        RuntimeException failure = null;
+        int cleared = 0;
+        for (Project project : projectService.findAllByWorkspaceId(workspace.getId())) {
+            try (var _ = project.requireFacet(ProjectLock.class).lockForWriting(ProjectFeature.CACHES, Interruptable.NEVER)) {
+                applicationEventPublisher.publishEvent(new ClearProjectCachesEvent(project));
+                cleared++;
+            } catch (RuntimeException e) {
+                log.error("Could not clear caches of project \"{}\".", project.getFQPN(), e);
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        log.info("Cleared caches of {} projects of workspace \"{}\".", cleared, workspace.getName());
+        return cleared;
+    }
 
     @EventListener
     @SneakyThrows({IOException.class})

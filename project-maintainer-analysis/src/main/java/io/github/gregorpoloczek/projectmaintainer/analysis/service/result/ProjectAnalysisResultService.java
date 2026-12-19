@@ -3,6 +3,7 @@ package io.github.gregorpoloczek.projectmaintainer.analysis.service.result;
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.label.Label;
 import io.github.gregorpoloczek.projectmaintainer.analysis.service.label.LabelService;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ClearProjectCachesEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ProjectDeletedEvent;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.workingcopy.ProjectDetachedEvent;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.workingcopy.WorkingCopy;
@@ -110,6 +111,11 @@ public class ProjectAnalysisResultService {
 
     @EventListener
     void on(ProjectDeletedEvent event) {
+        delete(event);
+    }
+
+    @EventListener
+    void on(ClearProjectCachesEvent event) {
         delete(event);
     }
 

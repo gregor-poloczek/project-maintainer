@@ -38,6 +38,7 @@ import lombok.NonNull;
 import lombok.experimental.UtilityClass;
 import lombok.extern.slf4j.Slf4j;
 import org.vaadin.addons.gl0b3.materialicons.MaterialIcons;
+import com.vaadin.flow.component.confirmdialog.ConfirmDialog;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -69,6 +70,9 @@ public class WorkspaceView extends VerticalLayout implements BeforeEnterObserver
                 
                 ## Project discovery
                 If at least one connection is defined, you can press the *Discover Projects* button. Discovery may take a moment, and you will be notified whether it succeeded. In case of failure, check the server log. The most likely reason is a misconfiguration of credentials or insufficient permissions associated with the configured credentials.
+                
+                ## Clearing project caches
+                Everything derived from projects (e.g. analysis results, full text indices) is cached, also across restarts, as long as a project does not change. Press *Clear project caches* to throw it away for all projects of the workspace, so that it is derived from scratch. Working copies are kept.
                 """;
     }
 
@@ -84,6 +88,7 @@ public class WorkspaceView extends VerticalLayout implements BeforeEnterObserver
     private final Button saveWorkspaceButton;
     private final Button deleteWorkspaceButton;
     private final Button discoverProjectsButton;
+    private final Button clearProjectCachesButton;
     private final GenericOperationProgressBar progressBar;
     private final Select<ConnectionFormProviderSelectItem> connectionFormProvidersSelect;
     private final VerticalLayout connectionFormsLayout;
@@ -119,6 +124,7 @@ public class WorkspaceView extends VerticalLayout implements BeforeEnterObserver
         this.saveWorkspaceButton = new Button("Save workspace", MaterialIcons.SAVE.create(), e -> saveConnections());
         this.deleteWorkspaceButton = new Button("Delete workspace", MaterialIcons.DELETE.create(), e -> deleteWorkspace());
         this.discoverProjectsButton = new Button("Discover projects", MaterialIcons.SEARCH.create(), e -> discoverProjects());
+        this.clearProjectCachesButton = new Button("Clear project caches", MaterialIcons.DELETE_SWEEP.create(), e -> confirmClearProjectCaches());
         this.progressBar = new GenericOperationProgressBar(null);
         this.progressBar.setWidthFull();
         this.connectionFormProvidersSelect = new Select<>();
@@ -145,6 +151,7 @@ public class WorkspaceView extends VerticalLayout implements BeforeEnterObserver
                                 new Span(new Text("Attached projects: "), projectsCountsText),
                                 with(new HorizontalLayout(
                                                 this.discoverProjectsButton,
+                                                this.clearProjectCachesButton,
                                                 this.progressBar,
                                                 this.noProjectsDiscoveredWarnText
                                         ),
@@ -208,6 +215,41 @@ public class WorkspaceView extends VerticalLayout implements BeforeEnterObserver
         this.discoverProjectsButton.setEnabled(desiredEnabledValue);
         this.saveWorkspaceButton.setEnabled(desiredEnabledValue);
         this.deleteWorkspaceButton.setEnabled(desiredEnabledValue);
+        this.clearProjectCachesButton.setEnabled(desiredEnabledValue);
+    }
+
+    private void confirmClearProjectCaches() {
+        ConfirmDialog dialog = new ConfirmDialog();
+        dialog.setHeader("Clear project caches?");
+        dialog.setText("Everything cached about the projects of this workspace (e.g. analysis results) is discarded, "
+                + "and derived from scratch the next time it is needed. Working copies are kept.");
+        dialog.setCancelable(true);
+        dialog.setConfirmText("Clear");
+        dialog.setConfirmButtonTheme("error primary");
+        dialog.addConfirmListener(_ -> clearProjectCaches());
+        dialog.open();
+    }
+
+    private void clearProjectCaches() {
+        Workspace workspace = this.workspaceService.requireWorkspace(this.workspaceId);
+        // waits for the locks of the projects, hence it is run in the background
+        Mono.fromCallable(() -> this.workspaceService.clearProjectCaches(workspace))
+                .doOnSubscribe(_ -> VaadinUtils.access(this, null, (c, p) -> toggleButtons(false)))
+                .doOnTerminate(() -> VaadinUtils.access(this, null, (c, p) -> {
+                    toggleButtons(true);
+                    this.updateComponents();
+                }))
+                .doOnError(e -> VaadinUtils.access(this, e, (c, t) -> {
+                    VaadinUtils.Notifications.showError("Clearing project caches failed. See server logs.");
+                    log.error(t.getMessage(), t);
+                }))
+                .doOnSuccess(cleared -> VaadinUtils.access(this, cleared, (c, n) ->
+                        VaadinUtils.Notifications.showSuccess("Cleared caches of %d projects.".formatted(n))))
+                .subscribeOn(Schedulers.boundedElastic())
+                .subscribe(_ -> {
+                }, _ -> {
+                    // already handled by doOnError
+                });
     }
 
     private void discoverProjects() {

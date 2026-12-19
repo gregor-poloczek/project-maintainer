@@ -4,6 +4,7 @@ import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQ
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectFileLocation;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ClearProjectCachesEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ProjectDeletedEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.Workspace;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.facets.BelongsToWorkspace;
@@ -233,6 +234,12 @@ public class ProjectFullTextSearchService {
     @EventListener
     void on(ProjectDetachedEvent event) {
         deletingLuceneDirectory(event.getId());
+    }
+
+    @SneakyThrows(IOException.class)
+    @EventListener
+    void on(ClearProjectCachesEvent event) {
+        deletingLuceneDirectory(event.getFQPN());
     }
 
     private void deletingLuceneDirectory(FQPN fqpn) throws IOException {

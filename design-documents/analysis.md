@@ -20,3 +20,6 @@
 * Stored analyses are restored on startup (`ApplicationReadyEvent`), and on demand before analyzing a project.
 * Detaching or deleting a project removes its analysis from memory and from disk.
 * The Lucene full text index is not affected (yet), it keeps its own state.
+* Analyses are project caches: they are removed on a `ClearProjectCachesEvent` (button *Clear project caches* in the
+  workspace view, `WorkspaceService#clearProjectCaches`). The event is published per project, one after another, while
+  the project is locked for writing. Working copies are kept.
