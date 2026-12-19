@@ -189,9 +189,10 @@ public class ReportGeneratorService {
         try {
             List<Future<?>> analyses = projects.stream()
                     .<Future<?>>map(project -> executor.submit(() -> {
-                        // the project must not change between analyzing it and adding it to the report
+                        // the project must not change between analyzing it and adding it to the report, the analysis
+                        // requires the lock for upgradable reading (it excludes other analyses)
                         try (var _ = project.requireFacet(ProjectLock.class)
-                                .lockForReading(ProjectFeature.REPORTING, Interruptable.NEVER)) {
+                                .lockForUpgradableReading(ProjectFeature.REPORTING, Interruptable.NEVER)) {
                             projectAnalysisService.analyze(project, _ -> {
                             });
                             synchronized (lock) {

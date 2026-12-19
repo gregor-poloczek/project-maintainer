@@ -26,6 +26,12 @@
   (`UPGRADABLE_READ`). Only one feature at a time may hold the lock in this mode (besides any number of plain readers),
   so upgrades never wait for each other. It upgrades to writing once all other readers are done. Plain readers must
   not upgrade (fails immediately with a `ProjectLockUpgradeNotAllowedException`).
+* `UPGRADABLE_READ` is also used by features that must not run in parallel with themselves, but with plain readers: an
+  analysis locks for upgradable reading, since it writes its results (e.g. `analysis.yml`). A second analysis of the
+  same project waits, then reuses the results of the first one. Features calling the analysis (e.g. reporting) lock
+  for upgradable reading as well.
+* Events about changes of a project (e.g. `ProjectDetachedEvent`) are published while the project is locked for
+  writing, so that everything derived from it is cleaned up before anyone else can access the project.
 * A thread may lock only one project at a time (fails immediately with a `MultipleProjectsLockedException`). Otherwise, two
   threads locking two projects in a different order would wait for each other.
 * Waiting ends after `project-maintainer.project-lock-timeout` (default: 10s) with a `ProjectLockTimeoutException`, or

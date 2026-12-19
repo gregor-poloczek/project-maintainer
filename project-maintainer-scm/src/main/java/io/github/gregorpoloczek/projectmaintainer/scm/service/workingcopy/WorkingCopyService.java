@@ -193,19 +193,21 @@ public class WorkingCopyService {
         try {
             final Project project = this.projectService.require(projectRelatable);
             try (var _ = project.requireFacet(ProjectLock.class).lockForWriting(ProjectFeature.GIT, progressListener)) {
-                this.remove(projectRelatable.getFQPN());
+                try {
+                    this.remove(projectRelatable.getFQPN());
+                } finally {
+                    // published while the project is locked, so that everything derived from the working copy
+                    // (e.g. analyses) is removed before anyone else can access the project again
+                    eventPublisher.publishEvent(new ProjectDetachedEvent(project));
+                }
             }
-            try {
-                progressListener.onProgress(ProjectOperationProgress.<Void>builder()
-                        .fqpn(projectRelatable.getFQPN())
-                        .message("Working copy removed")
-                        .state(State.DONE)
-                        .progressCurrent(1)
-                        .progressTotal(1)
-                        .build());
-            } finally {
-                eventPublisher.publishEvent(new ProjectDetachedEvent(project));
-            }
+            progressListener.onProgress(ProjectOperationProgress.<Void>builder()
+                    .fqpn(projectRelatable.getFQPN())
+                    .message("Working copy removed")
+                    .state(State.DONE)
+                    .progressCurrent(1)
+                    .progressTotal(1)
+                    .build());
         } catch (Exception e) {
             // every kind of failure is reported exactly once
             ProjectOperationProgress<Void> progress = ProjectOperationProgress.<Void>builder()

@@ -29,6 +29,11 @@
             <artifactId>project-maintainer-patching</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>io.github.gregor-poloczek.project-maintainer</groupId>
+            <artifactId>project-maintainer-analysis</artifactId>
+            <scope>test</scope>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>

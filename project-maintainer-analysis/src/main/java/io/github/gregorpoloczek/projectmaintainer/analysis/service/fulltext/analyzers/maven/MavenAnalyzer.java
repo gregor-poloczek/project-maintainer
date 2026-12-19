@@ -26,6 +26,11 @@ import org.springframework.stereotype.Component;
 public class MavenAnalyzer implements ProjectAnalyzer {
 
     @Override
+    public int getVersion() {
+        return 1;
+    }
+
+    @Override
     public void analyze(final @NonNull AnalysisContext context) {
         final ProjectFiles files = context.files();
         final List<ProjectFileLocation> poms = files.findLocations("pom\\.xml");

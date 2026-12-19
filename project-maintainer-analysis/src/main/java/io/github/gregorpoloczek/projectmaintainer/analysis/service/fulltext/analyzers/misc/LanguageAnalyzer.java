@@ -10,6 +10,11 @@ import org.springframework.stereotype.Component;
 public class LanguageAnalyzer implements ProjectAnalyzer {
 
     @Override
+    public int getVersion() {
+        return 1;
+    }
+
+    @Override
     public void analyze(final @NonNull AnalysisContext context) {
         final ProjectFiles files = context.files();
         context.facts()

@@ -14,6 +14,11 @@ import org.springframework.stereotype.Component;
 public class WASMAnalyzer implements ProjectAnalyzer {
 
     @Override
+    public int getVersion() {
+        return 1;
+    }
+
+    @Override
     public void analyze(@NonNull final AnalysisContext context) {
         final SortedSet<File> files = context.files().find("\\.(h|c|hpp|cpp)$");
 

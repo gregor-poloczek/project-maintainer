@@ -24,6 +24,11 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 public class NodeJSAnalyzer implements ProjectAnalyzer {
 
+    @Override
+    public int getVersion() {
+        return 1;
+    }
+
     public NodeJSAnalyzer(final JsonMapper jsonMapper) {
         this.jsonMapper = jsonMapper;
     }

@@ -50,6 +50,10 @@ public class LabelService {
         this.labelRepository.save(fqpn, Collections.unmodifiableSortedSet(new TreeSet<>(finalLabels)));
     }
 
+    public void delete(ProjectRelatable projectRelatable) {
+        this.labelRepository.delete(projectRelatable);
+    }
+
     public SortedSet<Label> find(ProjectRelatable projectRelatable) {
         return this.labelRepository.find(projectRelatable).orElseGet(Collections::emptySortedSet);
     }
