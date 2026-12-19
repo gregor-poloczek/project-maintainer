@@ -61,6 +61,17 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.Interruptable;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectFeature;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLock;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockMode;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockState;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockTimeoutException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -299,6 +310,50 @@ public class PatchServiceIntegrationTest {
         requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(),
                 DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
         assertThat(remoteBranchExists(PATCH_BRANCH)).isTrue();
+    }
+
+    @Test
+    void testApplyWhileProjectIsLocked() throws Exception {
+        Project project = createWorkspaceWithSingleRepository();
+
+        // another feature reads the project, and does not finish in time
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> reader = executor.submit(() -> {
+                try (var _ = project.requireFacet(ProjectLock.class).lockForReading(ProjectFeature.ANALYSIS, Interruptable.NEVER)) {
+                    locked.countDown();
+                    release.await();
+                }
+                return null;
+            });
+            locked.await();
+
+            assertThatThrownBy(() -> patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(),
+                    DIFF_CONTEXT_SIZE, ProjectOperationProgressListener.empty()))
+                    .isInstanceOf(ProjectOperationFailedException.class)
+                    .cause()
+                    .isInstanceOfSatisfying(ProjectLockTimeoutException.class, e -> {
+                        assertThat(e.getFQPN()).isEqualTo(project.getFQPN());
+                        assertThat(e.getFeature()).isEqualTo(ProjectFeature.PATCHING);
+                        assertThat(e.getMode()).isEqualTo(ProjectLockMode.WRITE);
+                        assertThat(e.getState().holders()).extracting(ProjectLockState.Holder::feature)
+                                .containsExactly(ProjectFeature.ANALYSIS);
+                    });
+            assertThat(remoteBranchExists(PATCH_BRANCH)).isFalse();
+
+            release.countDown();
+            reader.get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        // once the other feature is done, the patch can be applied
+        requireDone(listener -> patchService.applyPatch(project, MultipurposeTestPatch.ID, addFileArguments(),
+                DIFF_CONTEXT_SIZE, listener), PatchExecutionResult.class);
+        assertThat(remoteBranchExists(PATCH_BRANCH)).isTrue();
+        assertThat(project.requireFacet(ProjectLock.class).isLocked()).isFalse();
     }
 
     @Test

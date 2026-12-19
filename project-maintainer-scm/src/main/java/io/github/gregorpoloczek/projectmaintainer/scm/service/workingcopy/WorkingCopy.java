@@ -9,7 +9,6 @@ import java.io.File;
 import java.net.URI;
 import java.nio.file.Path;
 import java.util.Optional;
-import java.util.function.Supplier;
 
 public interface WorkingCopy extends ProjectRelatable {
 
@@ -23,29 +22,9 @@ public interface WorkingCopy extends ProjectRelatable {
 
     URI getURI();
 
-    <T> T withReadLock(Supplier<T> operation);
-
-    void withReadLock(Runnable operation);
-
-    <T> T withWriteLock(Supplier<T> operation);
-
-    <T> T withWriteLockAndThrowing(final Operation<T> operation) throws Exception;
-
-    @FunctionalInterface
-    interface Operation<T> {
-
-        T execute() throws Exception;
-    }
-
-    void withWriteLock(Runnable operation);
-
     ProjectFileLocation createLocation(Path path);
 
     default ProjectFileLocation createLocation(String path) {
         return createLocation(Path.of(path));
     }
-
-    void writeLock();
-
-    void writeUnlock();
 }

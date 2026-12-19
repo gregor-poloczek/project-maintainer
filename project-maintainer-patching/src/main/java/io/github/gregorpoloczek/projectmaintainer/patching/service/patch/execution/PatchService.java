@@ -10,6 +10,8 @@ import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectFeature;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLock;
 import io.github.gregorpoloczek.projectmaintainer.patching.service.patch.execution.parameters.PatchParameterArgumentsImpl;
 import io.github.gregorpoloczek.projectmaintainer.patching.service.patch.execution.parameters.WellKnownPatchParameters;
 import io.github.gregorpoloczek.projectmaintainer.patching.spi.patch.common.Patch;
@@ -146,31 +148,33 @@ public class PatchService {
             progressSink.total(2);
             progress.state(State.RUNNING);
 
-            WorkingCopy workingCopy = workingCopyService.require(projectRelatable);
-            String defaultBranch = this.gitService.execute(workingCopy, c -> {
-                return c.getBranchState().getDefaultBranch();
-            });
-            PatchStopContext stopContext = PatchStopContext.builder()
-                    .interruptable(progressListener)
-                    .patch(patch)
-                    .workingCopy(workingCopy)
-                    .patchBranch(getPatchBranch(arguments, patch))
-                    .baseBranch(defaultBranch)
-                    .progressSink(progressSink)
-                    .defaultBranch(defaultBranch)
-                    .build();
+            try (var _ = lockOf(projectRelatable).lockForWriting(ProjectFeature.PATCHING, progressListener)) {
+                WorkingCopy workingCopy = workingCopyService.require(projectRelatable);
+                String defaultBranch = this.gitService.execute(workingCopy, c -> {
+                    return c.getBranchState().getDefaultBranch();
+                });
+                PatchStopContext stopContext = PatchStopContext.builder()
+                        .interruptable(progressListener)
+                        .patch(patch)
+                        .workingCopy(workingCopy)
+                        .patchBranch(getPatchBranch(arguments, patch))
+                        .baseBranch(defaultBranch)
+                        .progressSink(progressSink)
+                        .defaultBranch(defaultBranch)
+                        .build();
 
-            Optional<PullRequest> pullRequest = this.declinePullRequest(stopContext);
-            PatchOperationResultDetail detail = this.deleteRemoteBranch(stopContext, pullRequest);
+                Optional<PullRequest> pullRequest = this.declinePullRequest(stopContext);
+                PatchOperationResultDetail detail = this.deleteRemoteBranch(stopContext, pullRequest);
 
-            PatchStopResult result = PatchStopResult.builder().detail(detail).build();
-            progressListener.onProgress(progress.state(State.DONE)
-                    .progressCurrent(1)
-                    .progressTotal(1)
-                    .result(result)
-                    .message(null)
-                    .build());
-            return result;
+                PatchStopResult result = PatchStopResult.builder().detail(detail).build();
+                progressListener.onProgress(progress.state(State.DONE)
+                        .progressCurrent(1)
+                        .progressTotal(1)
+                        .result(result)
+                        .message(null)
+                        .build());
+                return result;
+            }
         } catch (Exception e) {
             // every kind of failure is reported exactly once
             ProjectOperationProgress<PatchStopResult> failed = ProjectOperationProgress.<PatchStopResult>builder()
@@ -181,6 +185,10 @@ public class PatchService {
             progressListener.onProgress(failed);
             throw new ProjectOperationFailedException(failed, e);
         }
+    }
+
+    private ProjectLock lockOf(ProjectRelatable projectRelatable) {
+        return this.projectService.require(projectRelatable).requireFacet(ProjectLock.class);
     }
 
     private String getPatchBranch(PatchParameterArguments arguments, Patch patch) {
@@ -263,59 +271,61 @@ public class PatchService {
             progressSink.total(previewOnly ? 4 : 6);
             progress.state(State.RUNNING);
 
-            String defaultBranch = this.gitService.execute(workingCopy, c -> {
-                return c.getBranchState().getDefaultBranch();
-            });
+            try (var _ = lockOf(projectRelatable).lockForWriting(ProjectFeature.PATCHING, progressListener)) {
+                String defaultBranch = this.gitService.execute(workingCopy, c -> {
+                    return c.getBranchState().getDefaultBranch();
+                });
 
-            PatchContextImpl patchContext = new PatchContextImpl(
-                    patch.getMetaData(),
-                    projectService.require(fqpn),
-                    workingCopyService.require(fqpn), buildArguments(rawArguments, patch));
-            patchContext.pullRequestTitle(getDefaultPullRequestTitle(patch));
-            patchContext.pullRequestCommitMessage(getDefaultCommitMessage(patch));
+                PatchContextImpl patchContext = new PatchContextImpl(
+                        patch.getMetaData(),
+                        projectService.require(fqpn),
+                        workingCopyService.require(fqpn), buildArguments(rawArguments, patch));
+                patchContext.pullRequestTitle(getDefaultPullRequestTitle(patch));
+                patchContext.pullRequestCommitMessage(getDefaultCommitMessage(patch));
 
-            PatchExecutionContext executionContext = PatchExecutionContext.builder()
-                    .interruptable(progressListener)
-                    .workingCopy(workingCopy)
-                    .diffContextSize(diffContextSize)
-                    .arguments(patchContext.getArguments())
-                    .progressSink(progressSink)
-                    .patch(patch)
-                    .defaultBranch(defaultBranch)
-                    .baseBranch(defaultBranch)
-                    .patchBranch(getPatchBranch(patchContext.arguments(), patch))
-                    .patchContext(patchContext)
-                    .build();
+                PatchExecutionContext executionContext = PatchExecutionContext.builder()
+                        .interruptable(progressListener)
+                        .workingCopy(workingCopy)
+                        .diffContextSize(diffContextSize)
+                        .arguments(patchContext.getArguments())
+                        .progressSink(progressSink)
+                        .patch(patch)
+                        .defaultBranch(defaultBranch)
+                        .baseBranch(defaultBranch)
+                        .patchBranch(getPatchBranch(patchContext.arguments(), patch))
+                        .patchContext(patchContext)
+                        .build();
 
-            PatchOperationResultDetail detail;
-            try {
-                this.resetWorkingCopyAndCheckoutDefaultBranch(executionContext);
+                PatchOperationResultDetail detail;
+                try {
+                    this.resetWorkingCopyAndCheckoutDefaultBranch(executionContext);
 
-                // an open pull request or an existing remote branch block the patch, otherwise the changes are evaluated
-                detail = checkPreconditionsAndPreview(executionContext);
+                    // an open pull request or an existing remote branch block the patch, otherwise the changes are evaluated
+                    detail = checkPreconditionsAndPreview(executionContext);
 
-                if (detail instanceof PreviewGeneratedResultDetail preview) {
-                    // a preview of the changes was actually generated
-                    if (previewOnly) {
-                        log.info("Patch {} in {} is a dry run, not applying changes", patch.getMetaData().getId(), fqpn);
-                    } else {
-                        RemoteBranch remoteBranch = this.createBranchWithChanges(executionContext, preview);
-                        detail = this.createPullRequest(executionContext, remoteBranch);
+                    if (detail instanceof PreviewGeneratedResultDetail preview) {
+                        // a preview of the changes was actually generated
+                        if (previewOnly) {
+                            log.info("Patch {} in {} is a dry run, not applying changes", patch.getMetaData().getId(), fqpn);
+                        } else {
+                            RemoteBranch remoteBranch = this.createBranchWithChanges(executionContext, preview);
+                            detail = this.createPullRequest(executionContext, remoteBranch);
+                        }
                     }
+                } finally {
+                    // always return working copy to default branch, and remove everything
+                    workingCopyService.resetAndCheckoutDefaultBranch(executionContext.getWorkingCopy());
                 }
-            } finally {
-                // always return working copy to default branch, and remove everything
-                workingCopyService.resetAndCheckoutDefaultBranch(executionContext.getWorkingCopy());
-            }
 
-            PatchExecutionResult result = PatchExecutionResult.builder().detail(detail).build();
-            progressListener.onProgress(progress.state(State.DONE)
-                    .progressCurrent(1)
-                    .progressTotal(1)
-                    .message(detail.getName())
-                    .result(result)
-                    .build());
-            return result;
+                PatchExecutionResult result = PatchExecutionResult.builder().detail(detail).build();
+                progressListener.onProgress(progress.state(State.DONE)
+                        .progressCurrent(1)
+                        .progressTotal(1)
+                        .message(detail.getName())
+                        .result(result)
+                        .build());
+                return result;
+            }
         } catch (Exception e) {
             // every kind of failure is reported exactly once
             ProjectOperationProgress<PatchExecutionResult> failed = ProjectOperationProgress.<PatchExecutionResult>builder()

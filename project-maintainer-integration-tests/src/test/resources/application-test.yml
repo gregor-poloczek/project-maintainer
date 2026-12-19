@@ -1,2 +1,4 @@
 project-maintainer:
   encryption-master-key: "integration-tests"
+  # short, so that tests of locked projects do not take long
+  project-lock-timeout: 1s

@@ -15,3 +15,14 @@
     * on whether the project is currently locked
     * what feature is locking it
     * what other feature try to acquire a lock
+## Decisions
+
+* The complete project is locked, independent of its working copy or any other files.
+* The locks are held by the `ProjectLockService`, not by the objects representing a project (those are replaced, e.g.
+  when projects are discovered again). Every project offers its lock as `ProjectLock` facet.
+* The lock is reentrant per thread. A feature holding the lock for reading may upgrade to writing, once all other
+  readers are done. While a feature waits for writing, new readers wait as well (writers are not starved).
+* Waiting ends after `project-maintainer.project-lock-timeout` (default: 10s) with a `ProjectLockTimeoutException`, or
+  as soon as the waiting operation is interrupted (`ProjectOperationInterruptedException`).
+* The lock tracks which features hold it and wait for it (`ProjectLock.getState()`). Visualizing it in the UI comes
+  later.

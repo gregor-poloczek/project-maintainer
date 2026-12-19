@@ -19,6 +19,8 @@ import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Pr
 import io.github.gregorpoloczek.projectmaintainer.scm.service.git.Commit;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.workingcopy.WorkingCopy;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.workingcopy.WorkingCopyService;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectFeature;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLock;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -68,11 +70,10 @@ public class ProjectAnalysisService {
                     .fqpn(fqpn)
                     .state(OperationProgress.State.SCHEDULED)
                     .build());
-            // TODO possible thread starvation?
-            workingCopy.withReadLock(() -> {
+            try (var _ = project.requireFacet(ProjectLock.class).lockForReading(ProjectFeature.ANALYSIS, progressListener)) {
                 final AnalysisContextImpl context = new AnalysisContextImpl(project, workingCopy);
                 this.performAnalysis(context, progressListener);
-            });
+            }
         } catch (RuntimeException e) {
             log.error("Unexpected error during project analysis of \"%s\".".formatted(fqpn), e);
             // every kind of failure is reported exactly once

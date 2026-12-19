@@ -6,6 +6,8 @@ import java.util.Optional;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ProjectCreatedEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ProjectDeletedEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ProjectUpdatedEvent;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLock;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLockService;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.WorkspaceService;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.events.ProjectConnectionDeletedEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.events.WorkspaceDeletedEvent;
@@ -30,6 +32,7 @@ public class ProjectService {
 
     ProjectRepository projectRepository;
     ApplicationContext applicationContext;
+    ProjectLockService projectLockService;
 
     public Project save(String workspaceId, String connectionId, ProjectMetaData metaData) {
         ProjectImpl project = new ProjectImpl(workspaceId, connectionId, metaData);
@@ -38,6 +41,7 @@ public class ProjectService {
                 BelongsToProjectConnection.of(() -> applicationContext.getBean(WorkspaceService.class).requireConnection(workspaceId, connectionId)));
         project.addFacet(BelongsToWorkspace.class,
                 BelongsToWorkspace.of(() -> applicationContext.getBean(WorkspaceService.class).requireWorkspace(workspaceId)));
+        project.addFacet(ProjectLock.class, projectLockService.getLock(project));
 
         boolean existing = projectRepository.find(project).isPresent();
         this.projectRepository.save(project, project);

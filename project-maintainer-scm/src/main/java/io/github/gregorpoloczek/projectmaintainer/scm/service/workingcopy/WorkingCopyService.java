@@ -8,6 +8,8 @@ import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ev
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.events.ProjectDeletedEvent;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectFeature;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLock;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.FQPN;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.Workspace;
@@ -190,10 +192,9 @@ public class WorkingCopyService {
 
         try {
             final Project project = this.projectService.require(projectRelatable);
-            project.withWriteLock(() -> {
+            try (var _ = project.requireFacet(ProjectLock.class).lockForWriting(ProjectFeature.GIT, progressListener)) {
                 this.remove(projectRelatable.getFQPN());
-                return null;
-            });
+            }
             try {
                 progressListener.onProgress(ProjectOperationProgress.<Void>builder()
                         .fqpn(projectRelatable.getFQPN())

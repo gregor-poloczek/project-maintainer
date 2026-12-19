@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
 import java.util.Optional;
 
 @Validated
@@ -29,5 +30,11 @@ public class ApplicationProperties {
     @NotEmpty
     @Size(min = 16, max = 256)
     String encryptionMasterKey;
+
+    /**
+     * How long an operation waits for the lock of a project, before it fails.
+     */
+    @NonNull
+    Duration projectLockTimeout = Duration.ofSeconds(10);
 
 }

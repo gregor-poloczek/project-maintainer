@@ -12,6 +12,9 @@ import io.github.gregorpoloczek.projectmaintainer.core.domain.discovery.service.
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.Project;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectRelatable;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.ProjectService;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.Interruptable;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectFeature;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLock;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.ProjectConnection;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.facets.GitUsernamePasswordCredentialsFacet;
 import io.github.gregorpoloczek.projectmaintainer.core.domain.workspace.service.WorkspaceService;
@@ -85,7 +88,7 @@ public class GitService {
     }
 
     private @NonNull PullResult pullInternal(@NonNull WorkingCopy workingCopy, ProjectOperationProgressListener<PullResult> progressListener) throws Exception {
-        return workingCopy.withWriteLockAndThrowing(() -> {
+        try (var _ = lockOf(workingCopy).lockForWriting(ProjectFeature.GIT, progressListener)) {
             final File directory = workingCopy.getDirectory();
             // TODO [Working-Copy] configure transport not to not use credentials at the first attempt
             try (Git git = Git.open(directory)) {
@@ -99,7 +102,7 @@ public class GitService {
                 log.info("Pulled \"{}\" successfully.", directory);
                 return new PullResult(Commit.of((RevCommit) p.getMergeResult().getNewHead()));
             }
-        });
+        }
     }
 
 
@@ -147,7 +150,7 @@ public class GitService {
     }
 
     private @NonNull CloneResult cloneInternal(@NonNull WorkingCopy workingCopy, ProjectOperationProgressListener<CloneResult> progressListener) {
-        return workingCopy.withWriteLock(() -> {
+        try (var _ = lockOf(workingCopy).lockForWriting(ProjectFeature.GIT, progressListener)) {
             final File directory = workingCopy.getDirectory();
             final URI uri = workingCopy.getURI();
             if (directory.exists()) {
@@ -177,7 +180,7 @@ public class GitService {
                 log.error("Cloning failed.", e);
                 throw new IllegalStateException(e);
             }
-        });
+        }
     }
 
     private Optional<Commit> getLatestCommitHash(@NonNull final WorkingCopy workingCopy) {
@@ -220,6 +223,10 @@ public class GitService {
      */
     public PullRequest createPullRequest(ProjectRelatable projectRelatable, PullRequestCreation pullRequestCreation) {
         return getProjectDiscovery(projectRelatable).createPullRequest(projectRelatable, pullRequestCreation);
+    }
+
+    private ProjectLock lockOf(ProjectRelatable projectRelatable) {
+        return this.projectService.require(projectRelatable).requireFacet(ProjectLock.class);
     }
 
     private ProjectDiscovery<?> getProjectDiscovery(ProjectRelatable projectRelatable) {
@@ -282,8 +289,13 @@ public class GitService {
         void execute(GitActionContext gitActionContext) throws GitAPIException, IOException;
     }
 
+    /**
+     * Executes the given action on the working copy, while the project is locked for writing. Operations already
+     * holding the lock (e.g. patching) keep it.
+     */
     public <T> T execute(WorkingCopy workingCopy, GitActionWithResult<T> action) {
-        try (Git git = Git.open(workingCopy.getDirectory())) {
+        try (var _ = lockOf(workingCopy).lockForWriting(ProjectFeature.GIT, Interruptable.NEVER);
+             Git git = Git.open(workingCopy.getDirectory())) {
             return action.execute(createGitActionContext(workingCopy, git));
         } catch (IOException e) {
             throw new UncheckedIOException(e);

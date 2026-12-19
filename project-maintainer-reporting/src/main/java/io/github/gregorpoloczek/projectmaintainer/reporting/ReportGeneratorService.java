@@ -26,6 +26,9 @@ import io.github.gregorpoloczek.projectmaintainer.reporting.common.ReportCellErr
 import io.github.gregorpoloczek.projectmaintainer.reporting.common.ReportCellStringValue;
 import io.github.gregorpoloczek.projectmaintainer.reporting.common.ReportCellValue;
 import io.github.gregorpoloczek.projectmaintainer.scm.service.workingcopy.WorkingCopyService;
+import io.github.gregorpoloczek.projectmaintainer.core.common.service.progress.Interruptable;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectFeature;
+import io.github.gregorpoloczek.projectmaintainer.core.domain.project.service.locking.ProjectLock;
 import jakarta.annotation.PostConstruct;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validation;
@@ -186,13 +189,17 @@ public class ReportGeneratorService {
         try {
             List<Future<?>> analyses = projects.stream()
                     .<Future<?>>map(project -> executor.submit(() -> {
-                        projectAnalysisService.analyze(project, _ -> {
-                        });
-                        synchronized (lock) {
-                            addToReport(report, reportConfig, project);
-                            progressListener.onProgress(progress.state(State.RUNNING)
-                                    .progressCurrent(analyzed.incrementAndGet())
-                                    .build());
+                        // the project must not change between analyzing it and adding it to the report
+                        try (var _ = project.requireFacet(ProjectLock.class)
+                                .lockForReading(ProjectFeature.REPORTING, Interruptable.NEVER)) {
+                            projectAnalysisService.analyze(project, _ -> {
+                            });
+                            synchronized (lock) {
+                                addToReport(report, reportConfig, project);
+                                progressListener.onProgress(progress.state(State.RUNNING)
+                                        .progressCurrent(analyzed.incrementAndGet())
+                                        .build());
+                            }
                         }
                     }))
                     .toList();

@@ -4,9 +4,6 @@ import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.locks.ReadWriteLock;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
-import java.util.function.Supplier;
 
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -20,7 +17,6 @@ public class ProjectImpl implements Project {
     private final String workspaceId;
     private final String connectionId;
     private final ProjectMetaData metaData;
-    private final ReadWriteLock lock = new ReentrantReadWriteLock();
     private Map<Class<?>, Object> facets = new LinkedHashMap<>();
 
     public ProjectImpl(String workspaceId, String connectionId, ProjectMetaData metaData) {
@@ -40,26 +36,6 @@ public class ProjectImpl implements Project {
 
     public URI getURI() {
         return this.metaData.getURI();
-    }
-
-    @Override
-    public <T> T withReadLock(final Supplier<T> operation) {
-        lock.readLock().lock();
-        try {
-            return operation.get();
-        } finally {
-            lock.readLock().unlock();
-        }
-    }
-
-    @Override
-    public <T> T withWriteLock(final Supplier<T> operation) {
-        lock.writeLock().lock();
-        try {
-            return operation.get();
-        } finally {
-            lock.writeLock().unlock();
-        }
     }
 
     @EqualsAndHashCode.Include
